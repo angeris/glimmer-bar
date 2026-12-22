@@ -16,7 +16,7 @@ from metal import linear, pack
 REPO = "meta-models/Muse-Glimmer-1.5-30B-INT4"
 TARGET_REV = "a40eef960bfbb0afd41ced4ba1fc168f46d968bf"
 DRAFT_REV = "1966a87abdb368b106ae19d1382667ecf6d0b928"
-WIDTH, WINDOW, CHUNK, CONTEXT = 8, 2048, 128, 32768
+WIDTH, WINDOW, CHUNK, CONTEXT = 8, 2048, 128, 65536
 # Native <|start|>assistant to header, followed by =self or =user.
 ASSISTANT_TO = (200022, 140680, 328)
 SELF, USER, MESSAGE = 19669, 76976, 200023
@@ -292,6 +292,15 @@ def system_cache(file, tokens, snapshot=None):
         logging.warning("Skipping system cache: %s", exc)
 
 
+def cached_prefix(prompt, saved, system):
+    best = 0, {}, [], {}
+    candidates = [system, *(item for entry in saved for item in entry)]
+    for tokens, kv, states, draft in filter(None, candidates):
+        if best[0] < len(tokens) < len(prompt) and prompt[:len(tokens)] == tokens:
+            best = len(tokens), kv.copy(), states, draft.copy()
+    return best
+
+
 def generate(w, d, prompt, temperature=0, prefix=None, tools=False, thinking=True, limit=CONTEXT,
              shared=0):
     cache, draft_cache = {}, {}
@@ -302,10 +311,10 @@ def generate(w, d, prompt, temperature=0, prefix=None, tools=False, thinking=Tru
         saved = prefix.setdefault("entries", deque(maxlen=2))
         if system and (not prefix.get("system") or prefix["system"][0] != prompt[:system]):
             prefix["system"] = system_cache(prefix.get("file"), prompt[:system])
-        candidates = [prefix.get("system"), *(item for entry in saved for item in entry)]
-        for tokens, kv, states, draft in filter(None, candidates):
-            if pos < len(tokens) < len(prompt) and prompt[:len(tokens)] == tokens:
-                pos, cache, features, draft_cache = len(tokens), kv.copy(), states, draft.copy()
+        pos, cache, features, draft_cache = cached_prefix(prompt, saved, prefix.get("system"))
+        # Drop stale snapshots before extending a large cache.
+        if len(prompt) + limit > CONTEXT // 2:
+            saved.clear()
         prefix["reused"] = pos
         current = [None, None]
     logging.info("Reading prompt (%d tokens, %d reused)", len(prompt), pos)
@@ -374,6 +383,10 @@ def generate(w, d, prompt, temperature=0, prefix=None, tools=False, thinking=Tru
             # Only inputs on the verified path have KV. The last prediction is still pending.
             committed.extend(ids[i] for i in path)
             current[1] = committed, cache.copy(), [features], draft_cache.copy()
+            # Repeated prompts and continuations share the same full-attention history.
+            if start > CONTEXT // 2:
+                for i in range(3, len(cache), 4):
+                    current[0][1][i] = tuple(t[:, :, :start] for t in cache[i])
         anchor = block[-1]
         tail.extend(block)
         yield block

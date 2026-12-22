@@ -100,7 +100,7 @@ print("top16 PASS")
 mx.random.seed(42)
 q = mx.random.normal((1, 32, WIDTH, 128), dtype=mx.float16) * 3.87
 tree = mx.eye(WIDTH, dtype=mx.bool_) | (mx.arange(WIDTH) == 0)
-for past in (96, WINDOW-1, 4096, 8192-WIDTH, CONTEXT-WIDTH):
+for past in (96, WINDOW-1, 4096, 8192-WIDTH, 32768-WIDTH, CONTEXT-WIDTH):
     k, v = mx.random.normal((2, 1, 2, past+WIDTH, 128), dtype=mx.float16)
     history = mx.ones((WIDTH, past), dtype=mx.bool_)
     if past == WINDOW-1:

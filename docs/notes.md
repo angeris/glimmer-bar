@@ -39,11 +39,11 @@ The first chat request loads 16.1 GB of weights from the shared Hugging Face cac
 
 ## Chat
 
-[Meta lists a native context of 1M+ tokens](https://huggingface.co/meta-models/Muse-Glimmer-1.5-30B-INT4). Both pinned configs specify 1,048,576 positions. In this build, `CONTEXT` in `glimmer.py` limits prompt and reply together to 32,768 tokens. The 13 full-attention layers store 13 KiB per token in FP16 key and value tensors, or 13 GiB at the native limit, before weights, local attention, additional cached requests and temporary buffers.
+[Meta lists a native context of 1M+ tokens](https://huggingface.co/meta-models/Muse-Glimmer-1.5-30B-INT4). Both pinned configs specify 1,048,576 positions. The source build allows 65,536 tokens for prompt and reply combined. The published v0.1 downloads allow 32,768. The 13 full-attention layers store 13 KiB per token in FP16 key and value tensors, or 13 GiB at the native limit, before weights, local attention, additional cached requests and temporary buffers.
 
 Use `http://127.0.0.1:8000/v1` and model `glimmer-1.5`. The server requires no API key. If a client insists on one, use `local`. Any process on this Mac can call the API.
 
-Both `GET /models` and `GET /v1/models` list Glimmer, its 32,768-token context, tool support and reasoning settings. Append `/glimmer-1.5` to either path for the individual record. Chat works at `/chat/completions` and `/v1/chat/completions`. For DeepSeek Harness (dsh), choose `openai-completions` and use the base URL above. Its chat client requires a placeholder such as `Authorization: Bearer local`. Glimmer ignores that header.
+Both `GET /models` and `GET /v1/models` list Glimmer, its active context limit, tool support and reasoning settings. Append `/glimmer-1.5` to either path for the individual record. Chat works at `/chat/completions` and `/v1/chat/completions`. For DeepSeek Harness (dsh), choose `openai-completions` and use the base URL above. Its chat client requires a placeholder such as `Authorization: Bearer local`. Glimmer ignores that header.
 
 ```sh
 curl -N http://127.0.0.1:8000/v1/chat/completions \
@@ -61,7 +61,7 @@ The tested dsh versions discover the model and context size from `/v1/models`. T
 
 During generation, MLX asks macOS to keep the model weights resident. It releases the reservation between requests. macOS can then page out weights, so the next response may take longer to start. The 16.1 GB download represents about 15.0 GiB of weights. On this 24 GiB Mac, the server footprint after a long tool conversation was 16.3 GiB with a 17.5 GiB peak. Longer contexts can use more.
 
-The server keeps the last two requests in memory so a background title request can fit alongside a chat. Each can reuse the prompt up to its final chunk, or the prompt plus the verified part of the reply. The server picks the longest exact token match with at least one new token to read. Edits, omitted reasoning and changes to how tool calls are formatted can shorten the match. See `usage.prompt_tokens_details.cached_tokens` for the actual count.
+The server keeps up to two requests in memory so a short background title request can fit alongside a chat. Above a 32K token budget it reuses the best prefix and releases older entries before extending the cache. Each can reuse the prompt up to its final chunk, or the prompt plus the verified part of the reply. The server picks the longest exact token match with at least one new token to read. Edits, omitted reasoning and changes to how tool calls are formatted can shorten the match. See `usage.prompt_tokens_details.cached_tokens` for the actual count.
 
 With tools enabled, all five efforts can share the system prefix before the reasoning instruction. The server saves one local checkpoint when this prefix spans at least 1,024 tokens. The terminal version uses `.run/system.safetensors`. It stores up to 8,192 tokens of KV and draft features in 128-token increments, about 327 MB at most. This file contains model state derived from system instructions and tool definitions. Treat it as private. Conversation turns and replies stay in RAM. A restart clears RAM and the server restores the file only on a matching prefix and model revision. Changing the date in the template also changes that prefix. To clear both caches, stop the server and delete the file.
 
@@ -69,7 +69,7 @@ Stopping a request in dsh disconnects the stream. Glimmer checks between 128-tok
 
 ## Checks and timings
 
-- `uv run check.py` checks text routing, rejection of incorrect guesses in wide batches, checkpoint permissions and prefix matching, tool arguments, Metal projections against NumPy, draft selection against a full vocabulary sort, and masked attention against MLX through 32,768 positions.
+- `uv run check.py` checks text routing, rejection of incorrect guesses in wide batches, checkpoint permissions and prefix matching, tool arguments, Metal projections against NumPy, draft selection against a full vocabulary sort, and masked attention against MLX through 65,536 positions.
 - `uv run bench.py` times a warm-up and four requests to the running server. Time to first text includes prompt processing. Decode speed uses the reported token count after the first token. Use `uv run bench.py --long` for just the 800-token copy test.
 - Run the standalone kernel benchmark from this directory with the shared `verify.metal` file present.
 
