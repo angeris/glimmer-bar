@@ -39,7 +39,7 @@ The first chat request loads 16.1 GB of weights from the shared Hugging Face cac
 
 ## Chat
 
-[Meta lists a native context of 1M+ tokens](https://huggingface.co/meta-models/Muse-Glimmer-1.5-30B-INT4). Both pinned configs specify 1,048,576 positions. The source build allows 65,536 tokens for prompt and reply combined. The published v0.1 downloads allow 32,768. The 13 full-attention layers store 13 KiB per token in FP16 key and value tensors, or 13 GiB at the native limit, before weights, local attention, additional cached requests and temporary buffers.
+Glimmer-bar allows **65,536 tokens** for the prompt and reply combined. [Meta lists a native context of 1M+ tokens](https://huggingface.co/meta-models/Muse-Glimmer-1.5-30B-INT4). Both pinned configs specify 1,048,576 positions. The 13 full-attention layers use 13 KiB per token for FP16 keys and values. That’s 832 MiB at 64K or 13 GiB at the native limit, before weights, local attention, additional cached requests and temporary buffers.
 
 Use `http://127.0.0.1:8000/v1` and model `glimmer-1.5`. The server requires no API key. If a client insists on one, use `local`. Any process on this Mac can call the API.
 
