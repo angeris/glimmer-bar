@@ -7,7 +7,7 @@ from pathlib import Path
 from time import perf_counter
 
 headers = {"Content-Type": "application/json"}
-doc = Path(__file__).with_name("README.md").read_text()
+doc = (Path(__file__).parent / "docs/notes.md").read_text()
 long = "--long" in sys.argv
 end = "### Earlier speculative decoding comparison" if long else "| Prefix tokens"
 passage = doc[doc.index("Each target KV head"):doc.index(end)].strip()

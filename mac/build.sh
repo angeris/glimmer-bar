@@ -27,7 +27,23 @@ rsync -a --delete --exclude __pycache__ --exclude '*.pyc' --exclude '/site-packa
     "$base/$lib/" "$engine/$lib/"
 rsync -a --delete --exclude __pycache__ --exclude '*.pyc' --exclude 'tests' \
     --exclude '/mlx/include' ".venv/$lib/site-packages/" "$engine/$lib/site-packages/"
+# Resolve uv's Python installation path inside the bundle, even after it moves.
+"$python" - "$engine/$lib"/_sysconfigdata_*.py <<'PY'
+import sys
+from pathlib import Path
+for path in map(Path, sys.argv[1:]):
+    data = path.read_text().replace(sys.base_prefix, "@PREFIX@")
+    path.write_text(data + """
+import sys
+for key, value in build_time_vars.items():
+    if isinstance(value, str):
+        build_time_vars[key] = value.replace("@PREFIX@", sys.base_prefix)
+""")
+PY
 codesign --force --sign - "$app"
 codesign --verify --deep --strict "$app"
 ditto -c -k --keepParent --norsrc "$app" "$archive"
 du -sh "$app" "$archive"
+if [[ ${1:-} == --dmg ]]; then
+    uvx dmgbuild==2.0.0 -s mac/dmg.py -D app="$app" "$name $version" "build/$name-$version.dmg"
+fi
