@@ -1,0 +1,273 @@
+import AppKit
+import ServiceManagement
+
+@main @MainActor
+final class GlimmerBar: NSObject, NSApplicationDelegate, NSMenuDelegate {
+    private let appName = Bundle.main.object(forInfoDictionaryKey: "CFBundleName") as! String
+    private let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as! String
+    private var process: Process?
+    private let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
+    private let modes = ["System", "Light", "Dark"]
+    private var appearance: Int { UserDefaults.standard.integer(forKey: "appearance") }
+    private var modelFolder: URL? { UserDefaults.standard.url(forKey: "modelFolder") }
+    private let log = URL.homeDirectory.appending(path: "Library/Logs/Glimmer/server.log")
+    private let summary = NSMenuItem()
+    private var status = "Stopped" {
+        didSet { summary.title = "\(appName) \(version) · \(status)" }
+    }
+    private var detail = "" {
+        didSet { summary.subtitle = detail.isEmpty ? nil : detail }
+    }
+    private var running: Bool { process != nil }
+    private var action: String { status == "Downloading" ? "Cancel Download" : running ? "Stop Server" : "Start Server" }
+
+    static func main() {
+        let app = NSApplication.shared
+        let delegate = GlimmerBar()
+        app.delegate = delegate
+        withExtendedLifetime(delegate) { app.run() }
+    }
+
+    func applicationDidFinishLaunching(_ notification: Notification) {
+        item.button?.image = NSImage(systemSymbolName: "sparkles", accessibilityDescription: appName)
+        item.button?.toolTip = appName
+        let menu = NSMenu()
+        item.menu = menu
+        menu.delegate = self
+        func add(_ title: String, _ selector: Selector, subtitle: String? = nil) {
+            let entry = menu.addItem(withTitle: title, action: selector, keyEquivalent: "")
+            entry.target = self
+            entry.subtitle = subtitle
+        }
+        menu.addItem(summary)
+        add("Copy Base URL", #selector(copySetting), subtitle: "http://127.0.0.1:8000/v1")
+        add("Copy Model ID", #selector(copySetting), subtitle: "glimmer-1.5")
+        menu.addItem(.separator())
+        add(action, #selector(toggle))
+        menu.addItem(.separator())
+        let folders = NSMenu()
+        folders.autoenablesItems = false
+        folders.addItem(withTitle: "Hugging Face Cache", action: #selector(resetFolder), keyEquivalent: "").target = self
+        folders.addItem(withTitle: "Choose Folder…", action: #selector(chooseFolder), keyEquivalent: "").target = self
+        menu.addItem(withTitle: "Model Folder", action: nil, keyEquivalent: "").submenu = folders
+        let choices = NSMenu()
+        for (i, mode) in modes.enumerated() {
+            let option = choices.addItem(withTitle: mode, action: #selector(changeAppearance), keyEquivalent: "")
+            option.target = self
+            option.tag = i
+        }
+        menu.addItem(withTitle: "Appearance", action: nil, keyEquivalent: "").submenu = choices
+        add("Launch at Login", #selector(toggleLogin))
+        add("View Log", #selector(showLog))
+        menu.addItem(.separator())
+        menu.addItem(withTitle: "Quit " + appName, action: #selector(NSApp.terminate(_:)), keyEquivalent: "q").target = NSApp
+        applyAppearance()
+        start()
+    }
+
+    func menuNeedsUpdate(_ menu: NSMenu) {
+        let login = menu.item(withTitle: "Launch at Login")
+        let state = SMAppService.mainApp.status
+        login?.state = state == .enabled ? .on : .off
+        login?.subtitle = state == .requiresApproval ? "Allow in System Settings…" : nil
+        menu.items.first { $0.action == #selector(toggle) }?.title = action
+        if let folders = menu.item(withTitle: "Model Folder")?.submenu {
+            folders.items[0].state = modelFolder == nil ? .on : .off
+            folders.items[1].state = modelFolder == nil ? .off : .on
+            folders.items[1].subtitle = modelFolder.map { ($0.path as NSString).abbreviatingWithTildeInPath }
+            for entry in folders.items { entry.isEnabled = canChangeFolder }
+        }
+        for option in menu.item(withTitle: "Appearance")?.submenu?.items ?? [] {
+            option.state = option.tag == appearance ? .on : .off
+        }
+    }
+
+    @objc private func copySetting(_ sender: NSMenuItem) {
+        guard let value = sender.subtitle else { return }
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.setString(value, forType: .string)
+    }
+
+    private var canChangeFolder: Bool {
+        !running || status == "Ready" || status == "Request failed"
+    }
+
+    @objc private func resetFolder() { setFolder(nil) }
+
+    @objc private func chooseFolder() {
+        let panel = NSOpenPanel()
+        panel.title = "Model Folder"
+        panel.message = "Choose a folder with Glimmer 1.5 and its assistant, or create one for downloads."
+        panel.prompt = "Choose"
+        panel.canChooseFiles = false
+        panel.canChooseDirectories = true
+        panel.canCreateDirectories = true
+        panel.directoryURL = modelFolder
+        NSApp.activate(ignoringOtherApps: true)
+        if panel.runModal() == .OK, let url = panel.url { setFolder(url) }
+    }
+
+    private func setFolder(_ url: URL?) {
+        guard url?.path != modelFolder?.path else { return }
+        // A chat can start while the folder picker is open.
+        guard canChangeFolder || status == "Starting" else {
+            let alert = NSAlert()
+            alert.messageText = appName + " is busy"
+            alert.informativeText = "Wait for the current request to finish, then choose the folder again."
+            alert.runModal()
+            return
+        }
+        UserDefaults.standard.set(url, forKey: "modelFolder")
+        if running || status == "Unavailable" {
+            stop()
+            start()
+        }
+    }
+
+    @objc private func toggleLogin() {
+        let service = SMAppService.mainApp
+        do {
+            if service.status == .enabled {
+                try service.unregister()
+            } else if service.status != .requiresApproval {
+                try service.register()
+            }
+        } catch {
+            if service.status != .requiresApproval {
+                NSApp.activate(ignoringOtherApps: true)
+                NSAlert(error: error).runModal()
+                return
+            }
+        }
+        if service.status == .requiresApproval { SMAppService.openSystemSettingsLoginItems() }
+    }
+
+    @objc private func changeAppearance(_ sender: NSMenuItem) {
+        UserDefaults.standard.set(sender.tag, forKey: "appearance")
+        applyAppearance()
+    }
+
+    private func applyAppearance() {
+        NSApp.appearance = appearance == 0 ? nil : NSAppearance(named: appearance == 1 ? .aqua : .darkAqua)
+    }
+
+    func applicationWillTerminate(_ notification: Notification) { stop() }
+
+    @objc private func toggle() { running ? stop() : start() }
+    @objc private func showLog() { NSWorkspace.shared.open(log) }
+
+    private func stop() {
+        guard let child = process else { return }
+        process = nil
+        try? (child.standardInput as? Pipe)?.fileHandleForWriting.close()
+        status = "Stopped"
+        detail = ""
+    }
+
+    private func start() {
+        let engine = Bundle.main.resourceURL!.appending(path: "engine")
+        let child = Process(), output = Pipe()
+        child.executableURL = engine.appending(path: "bin/python3")
+        child.arguments = ["-BEsu", engine.appending(path: "serve.py").path, "--app"]
+        if let modelFolder { child.arguments?.append(modelFolder.path) }
+        child.currentDirectoryURL = engine
+        child.environment = ProcessInfo.processInfo.environment.merging(
+            ["HF_HUB_DISABLE_TELEMETRY": "1", "PORT": "8000"]
+        ) { _, value in value }
+        child.standardInput = Pipe()
+        child.standardOutput = output
+        child.standardError = output
+        do {
+            try FileManager.default.createDirectory(at: log.deletingLastPathComponent(),
+                withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+            try Data().write(to: log, options: .atomic)
+            let file = try FileHandle(forWritingTo: log)
+            try child.run()
+            process = child
+            status = "Starting"
+            detail = ""
+            Task {
+                defer { try? file.close() }
+                var failure = "Server exited. Open the log for details."
+                do {
+                    for try await line in output.fileHandleForReading.bytes.lines {
+                        guard process === child else { return }
+                        try? file.write(contentsOf: Data((line + "\n").utf8))
+                        if line.hasPrefix("Download required ") {
+                            askToDownload(child, location: String(line.dropFirst("Download required ".count)))
+                        } else if line.hasPrefix("Model folder ") {
+                            failure = line + ". Choose another in Model Folder."
+                        } else if line.hasPrefix("Downloading file") {
+                            failure = "Download failed. Check the log and try again."
+                            detail = line
+                        } else if line.hasPrefix("Progress ") {
+                            detail = String(detail.prefix { $0 != "·" }).trimmingCharacters(in: .whitespaces) + " · " + line.dropFirst(9)
+                        } else if line.contains("Address already in use") || line.contains("Errno 48") {
+                            failure = "Port 8000 is in use. Stop the other server first."
+                        } else if line.contains("LocalEntryNotFoundError") {
+                            failure = "Missing files in the model folder."
+                            detail = failure
+                        } else {
+                            update(line)
+                        }
+                    }
+                } catch { failure = error.localizedDescription }
+                if process === child {
+                    stop()
+                    status = "Unavailable"
+                    detail = failure
+                }
+            }
+        } catch {
+            status = "Unavailable"
+            detail = error.localizedDescription
+        }
+    }
+
+    private func askToDownload(_ child: Process, location: String) {
+        NSApp.activate(ignoringOtherApps: true)
+        let alert = NSAlert()
+        alert.messageText = "Download Glimmer 1.5?"
+        alert.informativeText = "The model and its assistant use about 16.1 GB in total. Only missing files will be downloaded from Hugging Face.\n\nModel folder\n\(location)"
+        alert.addButton(withTitle: "Download")
+        alert.addButton(withTitle: "Cancel")
+        alert.addButton(withTitle: "Choose Folder…")
+        while process === child {
+            switch alert.runModal() {
+            case .alertFirstButtonReturn:
+                status = "Downloading"
+                detail = "Connecting to Hugging Face…"
+                try? (child.standardInput as? Pipe)?.fileHandleForWriting.write(contentsOf: Data("download\n".utf8))
+                return
+            case .alertThirdButtonReturn:
+                chooseFolder()
+            default:
+                stop()
+            }
+        }
+    }
+
+    private func update(_ line: String) {
+        if line.contains("Uvicorn running on") {
+            status = "Ready"
+            detail = ""
+        } else if line.hasPrefix("Loading Glimmer") {
+            status = "Loading model"
+            detail = ""
+        } else if line.hasPrefix("Reading prompt") {
+            status = "Reading prompt"
+            detail = String(line.dropFirst("Reading prompt (".count).dropLast())
+        } else if line.hasPrefix("  "), line.hasSuffix(" tokens") {
+            detail = line.trimmingCharacters(in: .whitespaces)
+        } else if line.hasPrefix("Generating") {
+            status = "Generating"
+            detail = "Prompt processed in " + String(line.dropFirst("Generating (prompt took ".count).dropLast())
+        } else if line.hasPrefix("Generated") || line == "Stopped during prefill" || line == "Request cancelled" {
+            status = "Ready"
+            detail = line.replacingOccurrences(of: "Generated ", with: "")
+        } else if line.contains("Exception in ASGI") {
+            status = "Request failed"
+            detail = "Open the log for details."
+        }
+    }
+}
