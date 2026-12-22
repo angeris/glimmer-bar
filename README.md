@@ -6,6 +6,12 @@ A tiny ✨ in your menu bar runs Muse Glimmer 1.5 locally. I built this for my *
 
 Point your coding agent at this repo and ask it to “Install glimmer-bar on my laptop, benchmark it, and tune it for my chip and memory.” The [build notes and benchmarks](docs/notes.md) give it a head start.
 
+## [Warm decode on the M2 Air](docs/notes.md#streaming-speed-on-this-24-gb-m2)
+
+| Python | JavaScript | Prose | Verbatim copy |
+| ---: | ---: | ---: | ---: |
+| 25.2 tok/s | 28.6 tok/s | 12.4 tok/s | 48.6 tok/s |
+
 <div align="center">
   <img src="docs/setup.png" width="46%" alt="Just a little snack. The first launch dialog asks before downloading 16.1 GB.">
   <img src="docs/menu.png" width="46%" alt="That’s the whole app. The menu shows the local API address, model ID and server controls.">
