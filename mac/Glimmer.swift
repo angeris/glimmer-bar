@@ -19,6 +19,26 @@ private struct TokenLimits: Codable {
     }
 }
 
+private enum IdleTimeout {
+    static let choices = [1, 5, 15, 30, 60, 0]
+    static let file = TokenLimits.file.deletingLastPathComponent().appending(path: "idle.json")
+
+    static var minutes: Int {
+        guard let data = try? Data(contentsOf: file),
+              let value = try? JSONDecoder().decode(Int.self, from: data), choices.contains(value) else { return 15 }
+        return value
+    }
+
+    static func label(_ minutes: Int) -> String {
+        switch minutes {
+        case 0: return "Never"
+        case 1: return "1 minute"
+        case 60: return "1 hour"
+        default: return "\(minutes) minutes"
+        }
+    }
+}
+
 @MainActor
 private final class TokenEditor: NSObject, NSTextFieldDelegate {
     private let alert = NSAlert()
@@ -77,6 +97,9 @@ final class GlimmerBar: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private let log = URL.homeDirectory.appending(path: "Library/Logs/Glimmer/server.log")
     private let summary = NSMenuItem()
     private let promptRate = NSMenuItem(), generationRate = NSMenuItem()
+    private let cacheRow = NSMenuItem(), energyRow = NSMenuItem()
+    private var energy: GPUEnergy?
+    private var measureEnergy: Bool { UserDefaults.standard.bool(forKey: "measureEnergy") }
     private var status = "Stopped" {
         didSet { summary.title = "\(appName) \(version) · \(status)" }
     }
@@ -106,8 +129,12 @@ final class GlimmerBar: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
         summary.isEnabled = false
         menu.addItem(summary)
+        menu.addItem(cacheRow)
         menu.addItem(promptRate)
         menu.addItem(generationRate)
+        menu.addItem(energyRow)
+        energyRow.isHidden = !measureEnergy
+        energyRow.toolTip = "Average power and tokens per joule across the whole GPU during generation. Requires at least one second."
         resetRates()
         menu.addItem(.separator())
         add("Copy Base URL", #selector(copySetting), subtitle: "http://127.0.0.1:8000/v1")
@@ -116,6 +143,13 @@ final class GlimmerBar: NSObject, NSApplicationDelegate, NSMenuDelegate {
         add(action, #selector(toggle))
         menu.addItem(.separator())
         add("Token Limits…", #selector(editLimits))
+        let idle = NSMenu()
+        for minutes in IdleTimeout.choices {
+            let option = idle.addItem(withTitle: IdleTimeout.label(minutes), action: #selector(changeIdle), keyEquivalent: "")
+            option.tag = minutes
+            option.target = self
+        }
+        menu.addItem(withTitle: "Unload When Idle", action: nil, keyEquivalent: "").submenu = idle
         let folders = NSMenu()
         folders.autoenablesItems = false
         folders.addItem(withTitle: "Hugging Face Cache", action: #selector(resetFolder), keyEquivalent: "").target = self
@@ -130,6 +164,9 @@ final class GlimmerBar: NSObject, NSApplicationDelegate, NSMenuDelegate {
         menu.addItem(withTitle: "Appearance", action: nil, keyEquivalent: "").submenu = choices
         add("Launch at Login", #selector(toggleLogin))
         add("View Log", #selector(showLog))
+        add("Measure GPU Energy", #selector(toggleEnergy))
+        menu.items.last?.keyEquivalentModifierMask = .option
+        menu.items.last?.isAlternate = true
         menu.addItem(.separator())
         menu.addItem(withTitle: "Quit " + appName, action: #selector(NSApp.terminate(_:)), keyEquivalent: "q").target = NSApp
         applyAppearance()
@@ -139,6 +176,13 @@ final class GlimmerBar: NSObject, NSApplicationDelegate, NSMenuDelegate {
     func menuNeedsUpdate(_ menu: NSMenu) {
         let limits = TokenLimits.load()
         menu.item(withTitle: "Token Limits…")?.subtitle = "\(limits.output.formatted()) output · \(limits.total.formatted()) total"
+        let idle = menu.item(withTitle: "Unload When Idle")
+        let minutes = IdleTimeout.minutes
+        idle?.subtitle = IdleTimeout.label(minutes)
+        for option in idle?.submenu?.items ?? [] {
+            option.state = option.tag == minutes ? .on : .off
+        }
+        menu.item(withTitle: "Measure GPU Energy")?.state = measureEnergy ? .on : .off
         let login = menu.item(withTitle: "Launch at Login")
         let state = SMAppService.mainApp.status
         login?.state = state == .enabled ? .on : .off
@@ -155,19 +199,36 @@ final class GlimmerBar: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
     }
 
-    private func setRate(_ row: NSMenuItem, _ rate: String? = nil) {
-        let label = row === promptRate ? "Prompt" : "Generation"
-        row.title = "\(label) · \(rate ?? "—")"
+    private func readout(_ row: NSMenuItem, _ label: String, _ value: String? = nil) {
+        row.title = "\(label) · \(value ?? "—")"
         row.attributedTitle = NSAttributedString(string: row.title, attributes: [
             .font: NSFont.menuFont(ofSize: 0), .foregroundColor: NSColor.secondaryLabelColor
         ])
         row.target = self
-        row.action = rate == nil ? nil : #selector(copySetting)
+        row.action = value == nil ? nil : #selector(copySetting)
     }
 
     private func resetRates() {
-        setRate(promptRate)
-        setRate(generationRate)
+        readout(cacheRow, "Cache")
+        readout(promptRate, "Prompt")
+        readout(generationRate, "Generation")
+        readout(energyRow, "GPU")
+        energy = nil
+    }
+
+    @objc private func toggleEnergy() {
+        UserDefaults.standard.set(!measureEnergy, forKey: "measureEnergy")
+        energyRow.isHidden = !measureEnergy
+        energy = nil
+        readout(energyRow, "GPU")
+    }
+
+    @objc private func changeIdle(_ sender: NSMenuItem) {
+        do {
+            let file = IdleTimeout.file
+            try FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try JSONEncoder().encode(sender.tag).write(to: file, options: .atomic)
+        } catch { NSAlert(error: error).runModal() }
     }
 
     @objc private func copySetting(_ sender: NSMenuItem) {
@@ -344,21 +405,51 @@ final class GlimmerBar: NSObject, NSApplicationDelegate, NSMenuDelegate {
         } else if line.hasPrefix("Loading Glimmer") {
             status = "Loading model"
             detail = ""
+        } else if line == "Unloaded idle model" {
+            resetRates()
+            status = "Ready"
+            detail = "Model unloaded · Reloads on next chat"
         } else if line.hasPrefix("Reading prompt") {
             resetRates()
             status = "Reading prompt"
             detail = String(line.dropFirst("Reading prompt (".count).dropLast())
+            let counts = line.split(whereSeparator: { !$0.isNumber }).compactMap { Int($0) }
+            if counts.count == 2 {
+                readout(cacheRow, "Cache", "\(counts[1].formatted()) reused · \((counts[0] - counts[1]).formatted()) new")
+            }
         } else if line.hasPrefix("Prompt ") || line.hasPrefix("Generating ") || line.hasPrefix("Generated ") {
             let parts = line.components(separatedBy: " at ")
             let prompt = line.hasPrefix("Prompt ")
-            if parts.count == 2 { setRate(prompt ? promptRate : generationRate, parts[1]) }
-            if line.hasPrefix("Prompt processed") { status = "Generating" }
-            if line.hasPrefix("Generated ") { status = "Ready" }
             detail = prompt ? parts[0] : String(parts[0].drop(while: { $0 != " " }).dropFirst())
+            if parts.count == 2 {
+                readout(prompt ? promptRate : generationRate, prompt ? "Prompt" : "Generation", parts[1])
+            }
+            if line.hasPrefix("Prompt processed") {
+                status = "Generating"
+                if measureEnergy {
+                    energy = GPUEnergy()
+                    if energy == nil { readout(energyRow, "GPU", "Unavailable") }
+                }
+            } else if prompt, parts.count == 2 {
+                let counts = parts[0].split(whereSeparator: { !$0.isNumber }).compactMap { Int($0) }
+                if counts.count == 2, let rate = Double(parts[1].prefix { $0 != " " }), rate > 0 {
+                    let seconds = Int(ceil(Double(counts[1] - counts[0]) / rate))
+                    detail += " · ~\(seconds)s left"
+                }
+            } else if let count = Int(detail.prefix(while: { $0.isNumber })),
+                      let report = energy?.report(tokens: count) {
+                readout(energyRow, "GPU", report)
+            }
+            if line.hasPrefix("Generated ") {
+                energy = nil
+                status = "Ready"
+            }
         } else if line == "Stopped during prefill" || line == "Request cancelled" {
+            energy = nil
             status = "Ready"
             detail = line
         } else if line.contains("Exception in ASGI") {
+            energy = nil
             status = "Request failed"
             detail = "Open the log for details."
         }

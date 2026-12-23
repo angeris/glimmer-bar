@@ -23,7 +23,11 @@ The app uses the shared Hugging Face cache by default. Click **Choose Folder…*
 
 Glimmer can use a Hugging Face cache, its Glimmer model snapshot, or a folder containing the first three INT4 shards, the assistant's `model.safetensors`, `tokenizer.json` and `chat_template.jinja` together. It leaves the original files in place and asks before downloading any missing files to the selected location. The full set takes about 16.1 GB. Choose **Cancel** to stay stopped or **Start Server** to try again. Once the files are present, serving works offline.
 
-The menu shows two live averages in tokens per second. **Prompt** counts only newly processed tokens. **Generation** measures output after the first token, including reasoning. The rates stay visible until the next request or server stop. Click either rate to copy it.
+**Cache** shows how many prompt tokens came from a previous request or a saved checkpoint and how many are new. During longer prompts the menu estimates the remaining time to read them. **Prompt** measures newly processed tokens per second. **Generation** measures output after the first token, including reasoning. Click a reading to copy it.
+
+**Unload When Idle** defaults to 15 minutes. Choose 1, 5, 15, 30 or 60 minutes, or **Never**. The app and terminal server share this setting in `~/Library/Application Support/Glimmer/idle.json`. Changes take effect within five seconds while idle. After the last chat finishes or is cancelled, the timer starts. When it expires the server releases both models and in-memory conversation caches. The API stays available and the next chat reloads the weights. Health checks and model discovery leave the timer alone.
+
+Hold **Option** when opening the menu to reveal **Measure GPU Energy** in place of **View Log**. Enable it before a chat, then run a longer generation such as `uv run bench.py --long`. The **GPU** row shows estimated average watts and tokens per joule after the first token. It needs at least one second of generation. The estimate includes other apps using the GPU and excludes CPU, display and other battery use. The experimental meter uses the macOS IOReport GPU energy counter and shows **Unavailable** if the Mac doesn't expose it. Hold Option again to turn it off.
 
 Choose **Token Limits…** to change the maximum output (default 16,384 tokens) and the total budget (default and maximum 65,536). The app and terminal server read `~/Library/Application Support/Glimmer/limits.json` on each request. Saving changes keeps the model and KV cache warm.
 
@@ -47,7 +51,7 @@ Glimmer-bar allows up to **65,536 tokens** for the prompt and reply combined. [M
 
 Use `http://127.0.0.1:8000/v1` and model `glimmer-1.5`. The server requires no API key. If a client insists on one, use `local`. Any process on this Mac can call the API.
 
-Both `GET /models` and `GET /v1/models` list Glimmer, its active context limit, tool support and reasoning settings. Append `/glimmer-1.5` to either path for the individual record. Chat works at `/chat/completions` and `/v1/chat/completions`. For DeepSeek Harness (dsh), choose `openai-completions` and use the base URL above. Its chat client requires a placeholder such as `Authorization: Bearer local`. Glimmer ignores that header.
+Both `GET /models` and `GET /v1/models` list Glimmer, its active context limit, supported response formats, tool support and reasoning settings. Append `/glimmer-1.5` to either path for the individual record. Chat works at `/chat/completions` and `/v1/chat/completions`. For DeepSeek Harness (dsh), choose `openai-completions` and use the base URL above. Its chat client requires a placeholder such as `Authorization: Bearer local`. Glimmer ignores that header.
 
 ```sh
 curl -N http://127.0.0.1:8000/v1/chat/completions \
@@ -67,13 +71,46 @@ During generation, MLX asks macOS to keep the model weights resident. It release
 
 The server keeps up to two requests in memory so a short background title request can fit alongside a chat. Above a 32K token budget it reuses the best prefix and releases older entries before extending the cache. Each can reuse the prompt up to its final chunk, or the prompt plus the verified part of the reply. The server picks the longest exact token match with at least one new token to read. Edits, omitted reasoning and changes to how tool calls are formatted can shorten the match. See `usage.prompt_tokens_details.cached_tokens` for the actual count.
 
-With tools enabled, all five efforts can share the system prefix before the reasoning instruction. The server saves one local checkpoint when this prefix spans at least 1,024 tokens. The terminal version uses `.run/system.safetensors`. It stores up to 8,192 tokens of KV and draft features in 128-token increments, about 327 MB at most. This file contains model state derived from system instructions and tool definitions. Treat it as private. Conversation turns and replies stay in RAM. A restart clears RAM and the server restores the file only on a matching prefix and model revision. Changing the date in the template also changes that prefix. To clear both caches, stop the server and delete the file.
+With tools enabled, Glimmer places its current date and reasoning instruction after the system instructions and tool definitions. All five efforts can reuse the same checkpoint across days. Dates or other changing text supplied by a client can still shorten the match. Changing from the earlier date layout requires one fresh prefill.
+
+The server saves one local checkpoint when the stable prefix spans at least 1,024 tokens. The terminal version uses `.run/system.safetensors`. It stores up to 8,192 tokens of KV and draft features in 128-token increments, about 327 MB at most. This file contains model state derived from system instructions and tool definitions. Treat it as private. Response schemas, conversation turns and replies stay in RAM. After a restart or idle unload the server restores the file only on a matching prefix and model revision. To clear both caches, stop the server and delete the file.
 
 Stopping a request in dsh disconnects the stream. Glimmer checks between 128-token prefill chunks. The current GPU work can finish before the next request starts.
+
+### Structured output
+
+Set `response_format` to `{"type":"json_object"}` for a JSON object, or supply a JSON Schema for a particular shape. Omit the option or use `{"type":"text"}` for ordinary text.
+
+```sh
+curl http://127.0.0.1:8000/v1/chat/completions \
+  -H 'Content-Type: application/json' \
+  -d '{
+    "model": "glimmer-1.5",
+    "messages": [{"role":"user","content":"What is 6 times 7? Give the integer answer."}],
+    "response_format": {
+      "type": "json_schema",
+      "json_schema": {
+        "name": "result",
+        "strict": true,
+        "schema": {
+          "type": "object",
+          "properties": {"answer":{"type":"integer"}},
+          "required": ["answer"],
+          "additionalProperties": false
+        }
+      }
+    }
+  }'
+```
+
+Glimmer receives the schema through its native template. The server validates completed JSON locally against Draft 2020-12 before delivering it as a string in `message.content`. This validation applies with either value of `strict`. Decoding itself is unconstrained. Use local schema references. The validator never fetches external schemas.
+
+Streaming sends reasoning and tool calls as usual and holds the final JSON for validation, then sends it in one content delta. An invalid completed answer produces HTTP 502 or an `error` event followed by `[DONE]` on an open stream. A token limit can leave partial JSON. Check for `finish_reason: "length"` before parsing.
 
 ## Checks and timings
 
 - `uv run check.py` checks text routing, rejection of incorrect guesses in wide batches, checkpoint permissions and prefix matching, tool arguments, Metal projections against NumPy, draft selection against a full vocabulary sort, and masked attention against MLX through 65,536 positions.
+- `uv run check_api.py` checks overnight prefix reuse, structured output, streaming and idle unloading. It uses the pinned tokenizer and chat template from the local Hugging Face cache and substitutes tiny arrays for model weights.
 - `uv run bench.py` times a warm-up and four requests to the running server. Time to first text includes prompt processing. Decode speed uses the reported token count after the first token. Use `uv run bench.py --long` for just the 800-token copy test.
 - `uv run bench.py --math` warms up on arithmetic, then alternates three math questions with three programming tasks. Each reply has a 192-token cap. The pooled rate divides all tokens after each first token by the sum of their decode times, excluding warm-up.
 - Run the standalone kernel benchmark from this directory with the shared `verify.metal` file present.

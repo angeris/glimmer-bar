@@ -5,7 +5,11 @@ import secrets
 from datetime import date
 from typing import Annotated, Literal
 
-from pydantic import AliasChoices, AliasPath, BaseModel, Field, Json
+from jsonschema import Draft202012Validator
+from jsonschema.exceptions import SchemaError, ValidationError
+from pydantic import AliasChoices, AliasPath, BaseModel, Field, Json, model_validator
+from referencing import Registry
+from referencing.exceptions import Unresolvable
 
 from glimmer import ASSISTANT_TO, CONTEXT, MESSAGE
 
@@ -47,6 +51,49 @@ class Message(BaseModel):
     tool_call_id: str | None = None
 
 
+class JSONSchema(BaseModel):
+    name: Name | None = None
+    definition: dict = Field(alias="schema")
+    strict: bool = False
+
+
+class ResponseFormat(BaseModel):
+    type: Literal["text", "json_object", "json_schema"]
+    json_schema: JSONSchema | None = None
+
+    @model_validator(mode="after")
+    def check_schema(self):
+        if (self.type == "json_schema") != (self.json_schema is not None):
+            raise ValueError("Only json_schema format requires a json_schema definition")
+        if self.json_schema:
+            try:
+                Draft202012Validator.check_schema(self.json_schema.definition)
+            except SchemaError as exc:
+                raise ValueError("Invalid response JSON schema") from exc
+        return self
+
+    def schema_for_prompt(self):
+        if self.type == "text":
+            return None
+        return self.json_schema.definition if self.json_schema else {"type": "object"}
+
+
+def checked_json(text, schema):
+    # Never resolve references by fetching a URL or reading a local file.
+    def invalid_number(value):
+        raise ValueError(value)
+
+    text = text.strip()
+    if text.startswith(("```json\n", "```\n")) and text.endswith("```"):
+        text = text.split("\n", 1)[1][:-3].strip()
+    try:
+        value = json.loads(text, parse_constant=invalid_number)
+        Draft202012Validator(schema, registry=Registry()).validate(value)
+    except (ValueError, ValidationError, Unresolvable, RecursionError) as exc:
+        raise ValueError("Model output did not match the requested JSON schema") from exc
+    return text
+
+
 class Chat(BaseModel):
     model: Literal["glimmer-1.5"] = "glimmer-1.5"
     messages: list[Message] = Field(min_length=1)
@@ -57,8 +104,13 @@ class Chat(BaseModel):
     temperature: float = Field(default=0, ge=0, le=2)
     stream: bool = False
     stream_options: dict[str, bool] | None = None
+    response_format: ResponseFormat | None = None
     reasoning_effort: Effort = Field(default="off", validation_alias=AliasChoices(
         "reasoning_effort", AliasPath("chat_template_kwargs", "reasoning_effort")))
+
+    @property
+    def output_schema(self):
+        return self.response_format.schema_for_prompt() if self.response_format else None
 
 
 def prompt(chat, template):
@@ -87,7 +139,8 @@ def prompt(chat, template):
         turns.append(turn)
 
     off = chat.reasoning_effort == "off"
-    if off and not tools and not names:
+    schema = chat.output_schema
+    if off and not tools and not names and schema is None:
         parts = ["<|begin_of_text|>"]
         for m in turns:
             role = "assistant to=user" if m["role"] == "assistant" else m["role"]
@@ -100,17 +153,29 @@ def prompt(chat, template):
         turns[0]["content"] += "\n\nNo tools or web access are available. Answer directly and state any uncertainty."
     if force:
         turns[0]["content"] += "\n\nYou must call an available function."
+    today = date.today().isoformat()
+    fmt = {"type": "json_schema", "json_schema": {"schema": schema}} if schema is not None else None
     text = template.render(messages=turns, tools=[f.model_dump() for f in tools.values()],
+                           response_format=fmt,
                            reasoning_effort="low" if off else chat.reasoning_effort,
-                           bos_token="<|begin_of_text|>", current_date=date.today().isoformat(),
+                           bos_token="<|begin_of_text|>", current_date=None if tools else today,
                            add_generation_prompt=True)
-    if off:
-        # Keep the effort instruction after the shared tool definitions.
+    if off or tools:
         header, end, body = text.partition("<|eot|>")
-        direct = "\n\nReasoning strength: 0. Respond directly without a self message."
         head, marker, recipients = header.rpartition("\n\nUse the appropriate recipient")
-        head = head.removesuffix("\n\nReasoning strength: 8.") if marker else header
-        text = head + direct + (marker + recipients if marker else "") + end + body
+        head = head if marker else header
+        # Keep both changing fields after the reusable tool definitions. Only
+        # move the template's own date, never text from a caller's instructions.
+        strength = re.search(r"\n\nReasoning strength: \d+\.$", head)
+        if strength:
+            head = head[:strength.start()]
+        if tools:
+            head += f"\n\nCurrent date: {today}."
+        if off:
+            head += "\n\nReasoning strength: 0. Respond directly without a self message."
+        elif strength:
+            head += strength[0]
+        text = head + (marker + recipients if marker else "") + end + body
     recipient = "user" if off and not tools else None
     if force and len(tools) == 1:
         recipient = next(iter(tools))

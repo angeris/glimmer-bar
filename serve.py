@@ -20,15 +20,17 @@ from jinja2.sandbox import ImmutableSandboxedEnvironment
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 from tokenizers import Tokenizer
 
-from chat import Chat, Effort, Reply, prompt
+from chat import Chat, Effort, Reply, checked_json, prompt
 from glimmer import CONTEXT, REPO, TARGET_REV, generate, load, model_path
 
 MODEL = "glimmer-1.5"
 LIMITS = Path.home() / "Library/Application Support/Glimmer/limits.json"
+IDLE = LIMITS.with_name("idle.json")
 app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None)
 app.add_middleware(TrustedHostMiddleware, allowed_hosts=["127.0.0.1", "localhost"])
 gpu = asyncio.Lock()
 prefix = {"file": Path(__file__).with_name(".run") / "system.safetensors"}
+idle_timer = None
 
 
 def token_limits():
@@ -43,6 +45,13 @@ def token_limits():
     return 16384, CONTEXT
 
 
+def chat_template(source):
+    # Only Transformers needs these span markers for training.
+    env = ImmutableSandboxedEnvironment()
+    env.policies["json.dumps_kwargs"] = dict(separators=(",", ":"), ensure_ascii=False)
+    return env.from_string(source.replace("{%- generation %}", "").replace("{%- endgeneration %}", ""))
+
+
 @cache
 def weights():
     logging.info("Loading Glimmer 1.5 and its assistant...")
@@ -51,9 +60,43 @@ def weights():
     return pair
 
 
+def idle_minutes():
+    try:
+        minutes = json.loads(IDLE.read_text())
+        if type(minutes) is int and minutes in (0, 1, 5, 15, 30, 60):
+            return minutes
+    except (OSError, ValueError):
+        pass
+    return 15
+
+
+def check_idle(since):
+    # Run on the inference event loop. A new request cancels this callback
+    # under the GPU lock. Recheck the menu preference while weights are idle.
+    global idle_timer
+    minutes = idle_minutes()
+    remaining = minutes * 60 - (time.monotonic() - since)
+    if not minutes or remaining > 0:
+        delay = min(5, remaining) if minutes else 5
+        idle_timer = asyncio.get_running_loop().call_later(delay, check_idle, since)
+        return
+    idle_timer = None
+    mx.synchronize()
+    weights.cache_clear()
+    for key in ("entries", "system", "reused"):
+        prefix.pop(key, None)
+    gc.collect()
+    mx.clear_cache()
+    logging.info("Unloaded idle model")
+
+
 @asynccontextmanager
 async def resident_weights():
     # Prevent the same weights being swapped in on every speculative round.
+    global idle_timer
+    if idle_timer:
+        idle_timer.cancel()
+        idle_timer = None
     pair = weights()
     previous = mx.set_wired_limit(mx.get_array_buffer_size(*pair))
     try:
@@ -63,6 +106,7 @@ async def resident_weights():
         raise
     finally:
         mx.set_wired_limit(previous)
+        check_idle(time.monotonic())
 
 
 @app.get("/health")
@@ -82,6 +126,7 @@ async def model_info():
     output, total = token_limits()
     return dict(id=MODEL, name="Glimmer 1.5", object="model", owned_by="meta", created=0,
                 context_length=total, max_output_tokens=output, supports_tool_calls=True,
+                supported_response_formats=["text", "json_object", "json_schema"],
                 reasoning_efforts=get_args(Effort), default_reasoning_effort="off")
 
 
@@ -99,14 +144,18 @@ async def complete(chat: Chat, request: Request):
     limit = min(chat.max_tokens or output, output, total - len(ids))
     shared = 0
     if tools:
-        header = rendered.partition("<|eot|>")[0].split("\n\nReasoning strength:")[0]
+        header = rendered.partition("<|eot|>")[0].rpartition("\n\nCurrent date:")[0]
+        # Response schemas can contain request-specific values. Keep them off disk.
+        header = header.partition("\n\nIn your final response to the user's latest message")[0]
         shared = len(tokenizer.encode(header, add_special_tokens=False).ids)
     reply = Reply(tokenizer, recipient, tools, chat.reasoning_effort)
     meta = dict(id="chatcmpl-" + secrets.token_hex(10), model=MODEL, created=int(time.time()))
     count = cached = 0
+    schema = chat.output_schema
 
     async def deltas():
         nonlocal count, cached
+        content = []
         async with gpu, resident_weights() as (target, draft):
             logging.info("Reply budget of %d tokens, effort %s", limit, chat.reasoning_effort)
             for block in generate(target, draft, ids, chat.temperature, prefix=prefix,
@@ -125,7 +174,11 @@ async def complete(chat: Chat, request: Request):
                     delta = reply.step(token)
                     if token not in (200001, 200008):
                         count += 1
-                    if delta:
+                    if delta and schema is not None and "content" in delta:
+                        # Commentary before a tool call isn't part of the final JSON.
+                        if reply.recipient == "user":
+                            content.append(delta["content"])
+                    elif delta:
                         yield delta
                     if reply.finish or count == limit:
                         break
@@ -140,6 +193,15 @@ async def complete(chat: Chat, request: Request):
                 if done:
                     break
                 await asyncio.sleep(0)
+        if schema is not None and not reply.calls:
+            text = "".join(content)
+            if reply.finish == "stop":
+                try:
+                    text = checked_json(text, schema)
+                except ValueError as exc:
+                    raise HTTPException(502, str(exc)) from exc
+            if text:
+                yield {"content": text}
 
     def usage():
         return dict(prompt_tokens=len(ids), prompt_tokens_details={"cached_tokens": cached},
@@ -156,8 +218,14 @@ async def complete(chat: Chat, request: Request):
 
     async def stream():
         yield chunk({"role": "assistant"})
-        async for delta in deltas():
-            yield chunk(delta)
+        try:
+            async for delta in deltas():
+                yield chunk(delta)
+        except HTTPException as exc:
+            error = {"message": exc.detail, "type": "invalid_model_output"}
+            yield "data: " + json.dumps({"error": error}) + "\n\n"
+            yield "data: [DONE]\n\n"
+            return
         yield chunk({}, reply.finish or "length")
         if chat.stream_options and chat.stream_options.get("include_usage"):
             yield chunk()
@@ -189,9 +257,5 @@ if __name__ == "__main__":
     mx.set_cache_limit(256 << 20)
     tokenizer = Tokenizer.from_file(model_path(REPO, "tokenizer.json", TARGET_REV)).compile()
     source = Path(model_path(REPO, "chat_template.jinja", TARGET_REV)).read_text()
-    # Only Transformers needs these span markers for training.
-    env = ImmutableSandboxedEnvironment()
-    env.policies["json.dumps_kwargs"] = dict(separators=(",", ":"), ensure_ascii=False)
-    template = env.from_string(
-        source.replace("{%- generation %}", "").replace("{%- endgeneration %}", ""))
+    template = chat_template(source)
     uvicorn.run(app, host="127.0.0.1", port=port, proxy_headers=False)

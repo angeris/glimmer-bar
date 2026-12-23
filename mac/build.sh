@@ -1,20 +1,25 @@
 #!/bin/bash
 set -euo pipefail
 cd "$(dirname "$0")/.."
-[ -x .venv/bin/python ] || uv sync --locked --managed-python --python 3.12
+if [ -x .venv/bin/python ]; then
+    uv sync --locked --inexact
+else
+    uv sync --locked --managed-python --python 3.12
+fi
 python=.venv/bin/python
 base=$("$python" -c 'import sys; print(sys.base_prefix)')
 lib=$("$python" -c 'import sys; print("lib/python%d.%d" % sys.version_info[:2])')
 name=$(plutil -extract CFBundleExecutable raw mac/Info.plist)
 version=$(plutil -extract CFBundleShortVersionString raw mac/Info.plist)
-app=build/$name.app
-archive=build/$name-$version.zip
+out=${BUILD_DIR:-build}
+app=$out/$name.app
+archive=$out/$name-$version.zip
 res=$app/Contents/Resources
 engine=$res/engine
 icons=.run/mac/Glimmer.iconset
 mkdir -p "$icons" "$app/Contents/MacOS" "$engine/bin" "$engine/$lib"
 cp mac/Info.plist "$app/Contents/"
-swiftc -O -parse-as-library mac/Glimmer.swift -o "$app/Contents/MacOS/$name"
+swiftc -O -parse-as-library mac/Glimmer.swift mac/Energy.swift -o "$app/Contents/MacOS/$name"
 swiftc -parse-as-library mac/Artwork.swift -o .run/mac/icon
 .run/mac/icon "$icons"
 iconutil -c icns "$icons" -o "$res/Glimmer.icns"
@@ -45,5 +50,5 @@ codesign --verify --deep --strict "$app"
 ditto -c -k --keepParent --norsrc "$app" "$archive"
 du -sh "$app" "$archive"
 if [[ ${1:-} == --dmg ]]; then
-    uvx dmgbuild==2.0.0 -s mac/dmg.py -D app="$app" "$name $version" "build/$name-$version.dmg"
+    uvx dmgbuild==2.0.0 -s mac/dmg.py -D app="$app" "$name $version" "$out/$name-$version.dmg"
 fi
