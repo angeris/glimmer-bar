@@ -25,9 +25,9 @@ assert accept([to, 41, USER], [*straight, [0, 2]], [41, 99, MESSAGE], recent, to
 print("text routing PASS")
 
 # A long prompt match still has to stop at the first target correction.
-for size in (32, 64, 96, 128):
+for size in (16, 32, 64, 96, 128):
     ids = list(range(size))
-    for split in (1, 7, size//2, size):
+    for split in (1, 7, size//2, size - 1, size):
         picks = list(range(1, size+1))
         picks[split-1] = 900
         path, block = accept(ids, COPY_PATHS[:size], picks, deque(maxlen=3))

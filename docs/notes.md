@@ -120,6 +120,14 @@ xcrun clang++ -std=c++17 -O3 -fobjc-arc -framework Foundation -framework Metal g
 /tmp/glimmer_m2
 ```
 
+### Automatic patch speculation
+
+During greedy decoding, the first generated @@ triggers indexing of at most 16,384 characters of recent multiline user and tool messages. The system adds diff line prefixes for space, minus, and plus. If eight tokens match, it tries up to 16 positions and the target checks each guess. No client changes or disk reads for sources are needed.
+
+A paired warm M2 Air benchmark loaded both Glimmer and DFlash. Glimmer wrote its own changes across nine real requests to write patches in apply_patch format, one pair per prompt, including two rejected test drafts. Interleaved old and new decoder rounds measured time after the first token. Baseline reached 21.15 tok/s in 101.57 s. Automatic speculation reached 25.15 tok/s in 84.53 s. Throughput rose 18.9%. Including shared measured prompt time of 68.17 s, estimated time fell 10.0%. Three replies matched token for token and six differed, including code, context or formatting. Different batch shapes can affect rounding, but no proven cause was established. Model loading is excluded.
+
+A controlled replay used identical fixed outputs of 2,149 tokens per decoder and forced the recorded token only after target evaluation. Throughput rose 20.6% from 21.26 to 25.64 tok/s. Results vary by edit.
+
 ### Math and programming on the 24 GB M2
 
 The target quantizer now writes contiguous 8×8 activation blocks for eight-row decode and 32-row prompt tiles. Each block fits in 128 bytes. During decode each SIMD lane reads a pair of FP16 values. The shader unrolls two iterations of the weight loop. The packed weights, quantization arithmetic and speculative tree are unchanged.

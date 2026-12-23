@@ -113,6 +113,31 @@ class Chat(BaseModel):
         return self.response_format.schema_for_prompt() if self.response_format else None
 
 
+def patch_sources(chat, tokenizer):
+    """Yield speculative unified-diff copy candidates from recent user/tool messages."""
+    remaining = 16384
+    for message in reversed(chat.messages):
+        if message.role not in ("user", "tool"):
+            continue
+        content = message.content
+        if content is None:
+            continue
+        text = content if isinstance(content, str) else "".join(part.text or "" for part in content)
+        if not text or "\n" not in text:
+            continue
+        if remaining <= 0:
+            return
+        if len(text) > remaining:
+            text = text[-remaining:]
+        remaining -= len(text)
+        lines = text.splitlines(keepends=True)
+        if len(lines) < 2:
+            continue
+        for prefix in (" ", "-", "+"):
+            candidate = "".join(prefix + line for line in lines)
+            yield tokenizer.encode(candidate, add_special_tokens=False).ids
+
+
 def prompt(chat, template):
     tools = {} if chat.tool_choice == "none" else {t.function.name: t.function for t in chat.tools or []}
     if set(tools) & {"user", "commentary", "self"}:

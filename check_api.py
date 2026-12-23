@@ -33,7 +33,15 @@ async def check(folder):
     serve.load = lambda **kw: mx.array([1, 2])
     prompts = []
 
+    chat = serve.Chat(messages=[{"role": "tool", "content": "one\ntwo"}])
+    assert list(serve.patch_sources(chat, serve.tokenizer)) == [
+        encode(" one\n two"),
+        encode("-one\n-two"),
+        encode("+one\n+two"),
+    ]
+
     def generate(w, d, ids, temperature, *, prefix, shared, **kw):
+        assert callable(kw["patch_sources"])
         prompts.append((ids, shared))
         prefix["reused"] = 0
         yield encode(answer + "<|eot|>")
@@ -113,8 +121,10 @@ async def check(folder):
             assert serve.weights.cache_info().currsize == 1
         serve.prefix.update(entries=[1], system=2)
         serve.idle_timer.cancel()
+        serve.prefix["file"].write_bytes(b"checkpoint")
         serve.check_idle(time.monotonic() - 61)
         assert serve.weights.cache_info().currsize == 0 and list(serve.prefix) == ["file"]
+        assert serve.prefix["file"].read_bytes() == b"checkpoint"
         assert (await client.get("/health")).status_code == (await client.get("/v1/models")).status_code == 200
         assert serve.weights.cache_info().currsize == 0
         answer = "42"

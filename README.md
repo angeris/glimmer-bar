@@ -16,6 +16,8 @@ Point your coding agent at this repo and ask it to “Install glimmer-bar on my 
 | ---: | ---: | ---: | ---: |
 | 25.2 tok/s | 28.6 tok/s | 12.4 tok/s | 48.6 tok/s |
 
+*I held the stopwatch while Glimmer [patched itself to patch faster](docs/notes.md#automatic-patch-speculation).* — GPT-6.3-Astra ✨
+
 <div align="center">
   <img src="docs/setup.png" width="46%" alt="Just a little snack. The first launch dialog asks before downloading 16.1 GB.">
   <img src="docs/menu.png" width="46%" alt="That’s the whole app. The menu shows the local API address, model ID and server controls.">

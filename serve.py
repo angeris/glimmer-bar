@@ -20,7 +20,7 @@ from jinja2.sandbox import ImmutableSandboxedEnvironment
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 from tokenizers import Tokenizer
 
-from chat import Chat, Effort, Reply, checked_json, prompt
+from chat import Chat, Effort, Reply, checked_json, patch_sources, prompt
 from glimmer import CONTEXT, REPO, TARGET_REV, generate, load, model_path
 
 MODEL = "glimmer-1.5"
@@ -160,7 +160,8 @@ async def complete(chat: Chat, request: Request):
             logging.info("Reply budget of %d tokens, effort %s", limit, chat.reasoning_effort)
             for block in generate(target, draft, ids, chat.temperature, prefix=prefix,
                                   tools=bool(tools), thinking=chat.reasoning_effort != "off",
-                                  limit=limit, shared=shared):
+                                  limit=limit, shared=shared,
+                                  patch_sources=lambda: patch_sources(chat, tokenizer)):
                 if not block:
                     await asyncio.sleep(0.001)
                     if await request.is_disconnected():

@@ -21,6 +21,8 @@ WIDTH, WINDOW, CHUNK, CONTEXT = 8, 2048, 128, 65536
 # Native <|start|>assistant to header, followed by =self or =user.
 ASSISTANT_TO = (200022, 140680, 328)
 SELF, USER, MESSAGE = 19669, 76976, 200023
+# Token for "@@", used to detect patch hunks.
+PATCH_HUNK = 19821
 COPY_PATHS = [list(range(i+1)) for i in range(CHUNK)]
 # The app resolves all six files before starting the server.
 MODEL_PATHS = {}
@@ -303,7 +305,7 @@ def cached_prefix(prompt, saved, system):
 
 
 def generate(w, d, prompt, temperature=0, prefix=None, tools=False, thinking=True, limit=CONTEXT,
-             shared=0):
+             shared=0, patch_sources=None):
     cache, draft_cache = {}, {}
     pos, features = 0, []
     system = min(shared, 8192) // CHUNK * CHUNK
@@ -350,22 +352,33 @@ def generate(w, d, prompt, temperature=0, prefix=None, tools=False, thinking=Tru
     yield [anchor]
     # Start with one 32-row tile. Only widen after a fully verified match.
     stops = range(WIDTH, len(prompt)-WIDTH+2)
-    lookup = {tuple(prompt[i-WIDTH:i]): i for i in stops} if not temperature else {}
+    lookup = {tuple(prompt[i-WIDTH:i]): (prompt, i) for i in stops} if not temperature else {}
+    patches = {}
     tail = deque([anchor], maxlen=WIDTH)
+    block = [anchor]
     width = 32
     while True:
-        match = lookup.get(tuple(tail))
+        # Index patch sources lazily, only once a patch hunk appears.
+        if patch_sources is not None and not temperature and PATCH_HUNK in block:
+            for source in patch_sources():
+                for i in range(WIDTH, len(source)-WIDTH+2):
+                    patches.setdefault(tuple(source[i-WIDTH:i]), (source, i))
+            patch_sources = None
+        match = patches.get(tuple(tail)) or lookup.get(tuple(tail))
         if match:
             ids = [anchor]
         else:
             ids, paths = propose(w, d, anchor, features, draft_cache, pos)
             features = None
             if len(paths[-1]) == WIDTH:
-                match = lookup.get(tuple(ids))
+                match = patches.get(tuple(ids)) or lookup.get(tuple(ids))
         if match:
-            available = min(len(prompt)-match+len(ids), limit+len(prompt)-pos, width)
-            size = max(WIDTH, available//32*32)
-            ids += prompt[match:match+size-len(ids)]
+            source, offset = match
+            # Diff context runs are usually short.
+            cap, tile = (width, 32) if source is prompt else (16, WIDTH)
+            available = min(len(source)-offset+len(ids), limit+len(prompt)-pos, cap)
+            size = max(WIDTH, available//tile*tile)
+            ids += source[offset:offset+size-len(ids)]
             paths = COPY_PATHS[:size]
         logits, hidden = target(w, mx.array(ids), cache, pos, paths=paths)
         if tools and not thinking and ASSISTANT_TO[-1] in ids:
