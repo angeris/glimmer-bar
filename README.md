@@ -2,11 +2,11 @@
 
 Yes.
 
-# glimmer-bar 0.1
+# glimmer-bar 0.2
 
 A tiny ✨ in your menu bar runs Muse Glimmer 1.5 locally. I used GPT-6.3-Astra to build it for an **M2 MacBook Air with 24 GB of memory**. The app bundles MLX and custom Metal kernels and uses KV caching for warm starts. It requires macOS 27 or later. Expect to tweak it on other laptops.
 
-[Download the DMG](https://github.com/angeris/glimmer-bar/releases/download/v0.1/glimmer-bar-0.1.dmg) or [grab the ZIP](https://github.com/angeris/glimmer-bar/releases/download/v0.1/glimmer-bar-0.1.zip). Drag **glimmer-bar** into Applications and open it. The app asks before downloading the model and its assistant (16.1 GB). The build isn’t notarized, so [macOS may block it](https://support.apple.com/en-us/102445).
+[Download the DMG](https://github.com/angeris/glimmer-bar/releases/download/v0.2/glimmer-bar-0.2.dmg) or [grab the ZIP](https://github.com/angeris/glimmer-bar/releases/download/v0.2/glimmer-bar-0.2.zip). Drag **glimmer-bar** into Applications and open it. The app asks before downloading the model and its assistant (16.1 GB). The build isn’t notarized, so [macOS may block it](https://support.apple.com/en-us/102445).
 
 Point your coding agent at this repo and ask it to “Install glimmer-bar on my laptop, benchmark it, and tune it for my chip and memory.” The [build notes and benchmarks](docs/notes.md) give it a head start.
 

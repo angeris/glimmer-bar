@@ -1,4 +1,4 @@
-# glimmer-bar 0.1 build notes and benchmarks
+# glimmer-bar 0.2 build notes and benchmarks
 
 Run Muse Glimmer 1.5 on Apple silicon from the macOS menu bar. The app serves an OpenAI-compatible chat API on `http://127.0.0.1:8000/v1` with streaming, tool calls and multi-turn prompt caching. The model ID is `glimmer-1.5`.
 
@@ -13,7 +13,7 @@ mac/build.sh
 open build/glimmer-bar.app
 ```
 
-The build produces `build/glimmer-bar.app` and `build/glimmer-bar-0.1.zip`. The app is signed locally and bundles Python, MLX and the server. Run `mac/build.sh --dmg` to also create a drag-to-Applications installer with dmgbuild. Model weights, logs and caches stay outside the app. For regular use, move the app to `~/Applications` before enabling **Launch at Login**.
+The build produces `build/glimmer-bar.app` and `build/glimmer-bar-0.2.zip`. The app is signed locally and bundles Python, MLX and the server. Run `mac/build.sh --dmg` to also create a drag-to-Applications installer with dmgbuild. Model weights, logs and caches stay outside the app. For regular use, move the app to `~/Applications` before enabling **Launch at Login**.
 
 ## Mac app
 
