@@ -1,6 +1,24 @@
 import AppKit
 import ServiceManagement
 
+private struct TokenLimits: Codable {
+    var output = 16384
+    var total = 65536
+    var valid: Bool { output > 0 && output <= total && total <= 65536 }
+    static let file = URL.homeDirectory.appending(path: "Library/Application Support/Glimmer/limits.json")
+
+    static func load() -> Self {
+        guard let data = try? Data(contentsOf: file),
+              let limits = try? JSONDecoder().decode(Self.self, from: data), limits.valid else { return Self() }
+        return limits
+    }
+
+    func save() throws {
+        try FileManager.default.createDirectory(at: Self.file.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try JSONEncoder().encode(self).write(to: Self.file, options: .atomic)
+    }
+}
+
 @main @MainActor
 final class GlimmerBar: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private let appName = Bundle.main.object(forInfoDictionaryKey: "CFBundleName") as! String
@@ -40,6 +58,7 @@ final class GlimmerBar: NSObject, NSApplicationDelegate, NSMenuDelegate {
             entry.target = self
             entry.subtitle = subtitle
         }
+        summary.isEnabled = false
         menu.addItem(summary)
         menu.addItem(promptRate)
         menu.addItem(generationRate)
@@ -50,6 +69,7 @@ final class GlimmerBar: NSObject, NSApplicationDelegate, NSMenuDelegate {
         menu.addItem(.separator())
         add(action, #selector(toggle))
         menu.addItem(.separator())
+        add("Token Limits…", #selector(editLimits))
         let folders = NSMenu()
         folders.autoenablesItems = false
         folders.addItem(withTitle: "Hugging Face Cache", action: #selector(resetFolder), keyEquivalent: "").target = self
@@ -71,6 +91,8 @@ final class GlimmerBar: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     func menuNeedsUpdate(_ menu: NSMenu) {
+        let limits = TokenLimits.load()
+        menu.item(withTitle: "Token Limits…")?.subtitle = "\(limits.output.formatted()) output · \(limits.total.formatted()) total"
         let login = menu.item(withTitle: "Launch at Login")
         let state = SMAppService.mainApp.status
         login?.state = state == .enabled ? .on : .off
@@ -90,6 +112,9 @@ final class GlimmerBar: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private func setRate(_ row: NSMenuItem, _ rate: String? = nil) {
         let label = row === promptRate ? "Prompt" : "Generation"
         row.title = "\(label) · \(rate ?? "—")"
+        row.attributedTitle = NSAttributedString(string: row.title, attributes: [
+            .font: NSFont.menuFont(ofSize: 0), .foregroundColor: NSColor.secondaryLabelColor
+        ])
         row.target = self
         row.action = rate == nil ? nil : #selector(copySetting)
     }
@@ -106,6 +131,42 @@ final class GlimmerBar: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     private var canChangeFolder: Bool {
         !running || status == "Ready" || status == "Request failed"
+    }
+
+    @objc private func editLimits() {
+        let alert = NSAlert()
+        alert.messageText = "Token Limits"
+        alert.informativeText = "Output includes reasoning. The total covers the prompt, tools and output. Changes apply to the next request."
+        let limits = TokenLimits.load()
+        let output = NSTextField(string: String(limits.output))
+        let total = NSTextField(string: String(limits.total))
+        let grid = NSGridView(views: [[NSTextField(labelWithString: "Max output tokens"), output],
+                                     [NSTextField(labelWithString: "Total token budget"), total]])
+        grid.column(at: 1).width = 110
+        grid.setFrameSize(grid.fittingSize)
+        alert.accessoryView = grid
+        alert.addButton(withTitle: "Save")
+        alert.addButton(withTitle: "Cancel")
+        alert.addButton(withTitle: "Use Defaults")
+        alert.window.initialFirstResponder = output
+        NSApp.activate(ignoringOtherApps: true)
+        while true {
+            switch alert.runModal() {
+            case .alertFirstButtonReturn:
+                let limits = TokenLimits(output: Int(output.stringValue) ?? 0, total: Int(total.stringValue) ?? 0)
+                guard limits.valid else {
+                    alert.informativeText = "Enter positive whole numbers. Output must fit within the total budget, up to 65,536 tokens."
+                    continue
+                }
+                do { try limits.save() }
+                catch { NSAlert(error: error).runModal() }
+                return
+            case .alertThirdButtonReturn:
+                output.stringValue = String(TokenLimits().output)
+                total.stringValue = String(TokenLimits().total)
+            default: return
+            }
+        }
     }
 
     @objc private func resetFolder() { setFolder(nil) }

@@ -25,6 +25,8 @@ Glimmer can use a Hugging Face cache, its Glimmer model snapshot, or a folder co
 
 The menu shows two live averages in tokens per second. **Prompt** counts only newly processed tokens. **Generation** measures output after the first token, including reasoning. The rates stay visible until the next request or server stop. Click either rate to copy it.
 
+Choose **Token Limits…** to change the maximum output (default 16,384 tokens) and the total budget (default and maximum 65,536). The app and terminal server read `~/Library/Application Support/Glimmer/limits.json` on each request. Saving changes keeps the model and KV cache warm.
+
 **Copy Base URL** and **Copy Model ID** show their values and copy them with one click. You can also change the appearance or view the log. **Stop Server** releases model memory. **Quit glimmer-bar** stops the server and exits the app.
 
 **Launch at Login** is optional and off by default. Enable it in the sparkles menu to start the server when you sign in. If macOS requires approval, the menu points you to System Settings. You can switch it off from the same menu.
@@ -41,7 +43,7 @@ The first chat request loads 16.1 GB of weights from the shared Hugging Face cac
 
 ## Chat
 
-Glimmer-bar allows **65,536 tokens** for the prompt and reply combined. [Meta lists a native context of 1M+ tokens](https://huggingface.co/meta-models/Muse-Glimmer-1.5-30B-INT4). Both pinned configs specify 1,048,576 positions. The 13 full-attention layers use 13 KiB per token for FP16 keys and values. That’s 832 MiB at 64K or 13 GiB at the native limit, before weights, local attention, additional cached requests and temporary buffers.
+Glimmer-bar allows up to **65,536 tokens** for the prompt and reply combined. [Meta lists a native context of 1M+ tokens](https://huggingface.co/meta-models/Muse-Glimmer-1.5-30B-INT4). Both pinned configs specify 1,048,576 positions. The 13 full-attention layers use 13 KiB per token for FP16 keys and values. That’s 832 MiB at 64K or 13 GiB at the native limit, before weights, local attention, additional cached requests and temporary buffers.
 
 Use `http://127.0.0.1:8000/v1` and model `glimmer-1.5`. The server requires no API key. If a client insists on one, use `local`. Any process on this Mac can call the API.
 
@@ -53,7 +55,7 @@ curl -N http://127.0.0.1:8000/v1/chat/completions \
   -d '{"model":"glimmer-1.5","messages":[{"role":"user","content":"Write a Python binary search."}],"stream":true}'
 ```
 
-The server handles text and function calls, one request at a time. It accepts strings and arrays of text parts. It uses greedy decoding by default and accepts `temperature`, `stream` and `max_tokens` (also `max_completion_tokens`). The context includes the prompt, tool definitions and requested reply budget. The server defaults to 512 output tokens. The dsh profile used in the benchmarks requests 2,048.
+The server handles text and function calls, one request at a time. It accepts strings and arrays of text parts. It uses greedy decoding by default and accepts `temperature`, `stream` and `max_tokens` (also `max_completion_tokens`). The reply is capped by the smallest of the client request, the configured output limit and the space left after the prompt and tools. If no room remains, the server returns HTTP 400. Model discovery reports both limits as `max_output_tokens` and `context_length`. Clients such as dsh may have their own saved limits.
 
 `reasoning_effort` defaults to `off` for direct answers. The levels `low`, `medium`, `high` and `xhigh` use Glimmer's bundled template. They influence reasoning length without fixing a token count. Reasoning counts toward the reply budget. With thinking enabled the server streams Glimmer's trace in `delta.reasoning_content` and its visible text in `delta.content`. The non-streaming response uses the same fields on `message`. dsh can store both in its conversation history. The terminal logs counts only. Request `stream_options.include_usage` to get counts with streaming.
 

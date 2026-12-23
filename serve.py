@@ -24,13 +24,23 @@ from chat import Chat, Effort, Reply, prompt
 from glimmer import CONTEXT, REPO, TARGET_REV, generate, load, model_path
 
 MODEL = "glimmer-1.5"
-MODEL_INFO = dict(id=MODEL, name="Glimmer 1.5", object="model", owned_by="meta", created=0,
-                  context_length=CONTEXT, supports_tool_calls=True,
-                  reasoning_efforts=get_args(Effort), default_reasoning_effort="off")
+LIMITS = Path.home() / "Library/Application Support/Glimmer/limits.json"
 app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None)
 app.add_middleware(TrustedHostMiddleware, allowed_hosts=["127.0.0.1", "localhost"])
 gpu = asyncio.Lock()
 prefix = {"file": Path(__file__).with_name(".run") / "system.safetensors"}
+
+
+def token_limits():
+    # Read once per request so changing the menu doesn't evict the KV cache.
+    try:
+        settings = json.loads(LIMITS.read_text())
+        output, total = settings["output"], settings["total"]
+        if type(output) is int and type(total) is int and 0 < output <= total <= CONTEXT:
+            return output, total
+    except (OSError, ValueError, TypeError, KeyError):
+        pass
+    return 16384, CONTEXT
 
 
 @cache
@@ -63,13 +73,16 @@ async def health():
 @app.get("/models")
 @app.get("/v1/models")
 async def models():
-    return {"object": "list", "data": [MODEL_INFO]}
+    return {"object": "list", "data": [await model_info()]}
 
 
 @app.get(f"/models/{MODEL}")
 @app.get(f"/v1/models/{MODEL}")
 async def model_info():
-    return MODEL_INFO
+    output, total = token_limits()
+    return dict(id=MODEL, name="Glimmer 1.5", object="model", owned_by="meta", created=0,
+                context_length=total, max_output_tokens=output, supports_tool_calls=True,
+                reasoning_efforts=get_args(Effort), default_reasoning_effort="off")
 
 
 @app.post("/chat/completions")
@@ -80,23 +93,25 @@ async def complete(chat: Chat, request: Request):
     except ValueError as exc:
         raise HTTPException(400, str(exc)) from exc
     ids = tokenizer.encode(rendered, add_special_tokens=False).ids
+    output, total = token_limits()
+    if len(ids) >= total:
+        raise HTTPException(400, f"Prompt uses {len(ids)} tokens, leaving no room for a reply in {total} tokens")
+    limit = min(chat.max_tokens or output, output, total - len(ids))
     shared = 0
     if tools:
         header = rendered.partition("<|eot|>")[0].split("\n\nReasoning strength:")[0]
         shared = len(tokenizer.encode(header, add_special_tokens=False).ids)
     reply = Reply(tokenizer, recipient, tools, chat.reasoning_effort)
-    if len(ids) + chat.max_tokens > CONTEXT:
-        raise HTTPException(400, f"Prompt and max_tokens exceed {CONTEXT} tokens")
     meta = dict(id="chatcmpl-" + secrets.token_hex(10), model=MODEL, created=int(time.time()))
     count = cached = 0
 
     async def deltas():
         nonlocal count, cached
         async with gpu, resident_weights() as (target, draft):
-            logging.info("Reply budget of %d tokens, effort %s", chat.max_tokens, chat.reasoning_effort)
+            logging.info("Reply budget of %d tokens, effort %s", limit, chat.reasoning_effort)
             for block in generate(target, draft, ids, chat.temperature, prefix=prefix,
                                   tools=bool(tools), thinking=chat.reasoning_effort != "off",
-                                  limit=chat.max_tokens, shared=shared):
+                                  limit=limit, shared=shared):
                 if not block:
                     await asyncio.sleep(0.001)
                     if await request.is_disconnected():
@@ -112,9 +127,9 @@ async def complete(chat: Chat, request: Request):
                         count += 1
                     if delta:
                         yield delta
-                    if reply.finish or count == chat.max_tokens:
+                    if reply.finish or count == limit:
                         break
-                done = reply.finish or count == chat.max_tokens or await request.is_disconnected()
+                done = reply.finish or count == limit or await request.is_disconnected()
                 now = time.perf_counter()
                 if done or ("--app" in sys.argv and now - last >= 1):
                     rate = f" at {(count-1)/(now-first):.1f} tok/s" if count > 1 else ""

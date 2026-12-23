@@ -52,8 +52,8 @@ class Chat(BaseModel):
     messages: list[Message] = Field(min_length=1)
     tools: list[Tool] | None = None
     tool_choice: Literal["auto", "none", "required"] | Tool | None = None
-    max_tokens: int = Field(default=512, ge=1, le=CONTEXT,
-                            validation_alias=AliasChoices("max_tokens", "max_completion_tokens"))
+    max_tokens: int | None = Field(default=None, ge=1, le=CONTEXT,
+                                   validation_alias=AliasChoices("max_tokens", "max_completion_tokens"))
     temperature: float = Field(default=0, ge=0, le=2)
     stream: bool = False
     stream_options: dict[str, bool] | None = None
