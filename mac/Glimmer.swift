@@ -19,6 +19,52 @@ private struct TokenLimits: Codable {
     }
 }
 
+@MainActor
+private final class TokenEditor: NSObject, NSTextFieldDelegate {
+    private let alert = NSAlert()
+    private let output = NSTextField(), total = NSTextField()
+    private var limits: TokenLimits {
+        TokenLimits(output: Int(output.stringValue) ?? 0, total: Int(total.stringValue) ?? 0)
+    }
+
+    private func fill(_ values: TokenLimits) {
+        output.stringValue = String(values.output)
+        total.stringValue = String(values.total)
+        alert.buttons[0].isEnabled = true
+    }
+
+    @objc private func useDefaults() {
+        alert.window.makeFirstResponder(nil)
+        fill(TokenLimits())
+    }
+
+    func controlTextDidChange(_ notification: Notification) {
+        alert.buttons[0].isEnabled = limits.valid
+    }
+
+    func run() {
+        alert.messageText = "Token Limits"
+        alert.informativeText = "Output includes reasoning. The total must cover the prompt, tools and output. Enter whole numbers from 1 to 65,536."
+        alert.addButton(withTitle: "Save")
+        alert.addButton(withTitle: "Cancel")
+        let reset = NSButton(title: "Use Defaults", target: self, action: #selector(useDefaults))
+        let grid = NSGridView(views: [[NSTextField(labelWithString: "Max output tokens"), output],
+                                     [NSTextField(labelWithString: "Total token budget"), total],
+                                     [NSGridCell.emptyContentView, reset]])
+        grid.column(at: 1).width = 120
+        grid.setFrameSize(grid.fittingSize)
+        alert.accessoryView = grid
+        alert.window.initialFirstResponder = output
+        output.delegate = self
+        total.delegate = self
+        fill(TokenLimits.load())
+        NSApp.activate(ignoringOtherApps: true)
+        guard alert.runModal() == .alertFirstButtonReturn, limits.valid else { return }
+        do { try limits.save() }
+        catch { NSAlert(error: error).runModal() }
+    }
+}
+
 @main @MainActor
 final class GlimmerBar: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private let appName = Bundle.main.object(forInfoDictionaryKey: "CFBundleName") as! String
@@ -133,41 +179,7 @@ final class GlimmerBar: NSObject, NSApplicationDelegate, NSMenuDelegate {
         !running || status == "Ready" || status == "Request failed"
     }
 
-    @objc private func editLimits() {
-        let alert = NSAlert()
-        alert.messageText = "Token Limits"
-        alert.informativeText = "Output includes reasoning. The total covers the prompt, tools and output. Changes apply to the next request."
-        let limits = TokenLimits.load()
-        let output = NSTextField(string: String(limits.output))
-        let total = NSTextField(string: String(limits.total))
-        let grid = NSGridView(views: [[NSTextField(labelWithString: "Max output tokens"), output],
-                                     [NSTextField(labelWithString: "Total token budget"), total]])
-        grid.column(at: 1).width = 110
-        grid.setFrameSize(grid.fittingSize)
-        alert.accessoryView = grid
-        alert.addButton(withTitle: "Save")
-        alert.addButton(withTitle: "Cancel")
-        alert.addButton(withTitle: "Use Defaults")
-        alert.window.initialFirstResponder = output
-        NSApp.activate(ignoringOtherApps: true)
-        while true {
-            switch alert.runModal() {
-            case .alertFirstButtonReturn:
-                let limits = TokenLimits(output: Int(output.stringValue) ?? 0, total: Int(total.stringValue) ?? 0)
-                guard limits.valid else {
-                    alert.informativeText = "Enter positive whole numbers. Output must fit within the total budget, up to 65,536 tokens."
-                    continue
-                }
-                do { try limits.save() }
-                catch { NSAlert(error: error).runModal() }
-                return
-            case .alertThirdButtonReturn:
-                output.stringValue = String(TokenLimits().output)
-                total.stringValue = String(TokenLimits().total)
-            default: return
-            }
-        }
-    }
+    @objc private func editLimits() { TokenEditor().run() }
 
     @objc private func resetFolder() { setFolder(nil) }
 
