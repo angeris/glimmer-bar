@@ -75,12 +75,50 @@ Stopping a request in dsh disconnects the stream. Glimmer checks between 128-tok
 
 - `uv run check.py` checks text routing, rejection of incorrect guesses in wide batches, checkpoint permissions and prefix matching, tool arguments, Metal projections against NumPy, draft selection against a full vocabulary sort, and masked attention against MLX through 65,536 positions.
 - `uv run bench.py` times a warm-up and four requests to the running server. Time to first text includes prompt processing. Decode speed uses the reported token count after the first token. Use `uv run bench.py --long` for just the 800-token copy test.
+- `uv run bench.py --math` warms up on arithmetic, then alternates three math questions with three programming tasks. Each reply has a 192-token cap. The pooled rate divides all tokens after each first token by the sum of their decode times, excluding warm-up.
 - Run the standalone kernel benchmark from this directory with the shared `verify.metal` file present.
 
 ```sh
 xcrun clang++ -std=c++17 -O3 -fobjc-arc -framework Foundation -framework Metal glimmer_m2.mm -o /tmp/glimmer_m2
 /tmp/glimmer_m2
 ```
+
+### Math and programming on the 24 GB M2
+
+The target quantizer now writes contiguous 8×8 activation blocks for eight-row decode and 32-row prompt tiles. Each block fits in 128 bytes. During decode each SIMD lane reads a pair of FP16 values. The shader unrolls two iterations of the weight loop. The packed weights, quantization arithmetic and speculative tree are unchanged.
+
+I ran the six `bench.py --math` prompts directly through both decoders twice with greedy decoding. The two versions shared weights and built independent caches. They alternated which ran first each round. The second pass reversed the prompt order and the starting decoder for each prompt. Both versions matched all 1,948 output token IDs and all 330 round boundaries across the two passes. Rates pool elapsed time after each first token and exclude the warm-up, model loading and HTTP.
+
+| Prompt | Tokens per pass | Rounds per pass | Before, tok/s | After, tok/s |
+| --- | ---: | ---: | ---: | ---: |
+| AX = B, XC = D | 192 | 46 | 14.80 | 15.09 |
+| Python binary search | 155 | 24 | 25.43 | 25.30 |
+| Infinite series | 192 | 31 | 24.91 | 25.16 |
+| JavaScript LRU cache | 149 | 22 | 26.22 | 26.19 |
+| Eigenvalues and eigenvectors | 192 | 28 | 21.47 | 21.68 |
+| Python merge | 94 | 14 | 19.75 | 19.54 |
+| **All six** | **974** | **165** | **21.10** | **21.25** |
+
+The new decoder won 215 of 330 paired rounds, with a median saving of 2.44 ms. Pooled throughput rose 0.7% overall and 2.0% on the matrix question. Code alone fell 0.5%. Absolute speeds varied considerably between passes, so small differences are uncertain. The three math answers reached the token cap.
+
+A separate `bench.py --math` run against the updated local server streamed 26.40 tok/s overall. The matrix prompt took 0.88 s to first text and streamed at 18.87 tok/s. All six responses matched the direct decoder text. Use the paired table above to estimate the effect of the change.
+
+Draft acceptance explains much of the speed difference between prompts. The matrix question emitted 4.15 tokens per round after the first token, compared with 6.42 for binary search. Excluding the final round, the target accepted 46% and 81% of the seven proposed tokens respectively.
+
+### Prompt tiles on the same M2
+
+Previously a padded 104-row batch ran as thirteen eight-row tiles. Now the target projects 96 rows in three 32-row tiles and handles the last eight separately. The split applies when the batch has at least two full 32-row tiles and would otherwise use eight or 16 rows per tile. For shorter batches the extra dispatch and concatenation offset the savings in layer tests.
+
+I timed the full target on single prompt chunks made from the benchmark output tokens, starting with empty caches. Each row reports median elapsed time across three paired runs with alternating order. All 12 comparisons matched the final logits, draft features and every layer's keys and values exactly.
+
+| Input tokens | Padded rows | Before | After | Time saved |
+| ---: | ---: | ---: | ---: | ---: |
+| 77 | 80 | 1.665 s | 1.582 s | 5.0% |
+| 85 | 88 | 1.870 s | 1.719 s | 8.1% |
+| 101 | 104 | 2.250 s | 2.007 s | 10.8% |
+| 128 | 128 | 2.378 s | 2.292 s | 3.6% |
+
+These are short tests on selected lengths. The 128-row case uses the new activation layout without splitting. Long prompts consist mostly of 128-row chunks.
 
 ### Earlier dsh benchmark with tools and thinking
 
@@ -126,7 +164,7 @@ I compared 128-row projections using the first layer’s real weights in randomi
 | Query, key, value and gate | 5.59 | 5.80 | 5.05 |
 | Attention output | 2.84 | 2.88 | 2.59 |
 
-The server keeps one set of INT4 weights. For full 32-row tiles the target quantizer writes 8×32 blocks in the order Metal reads them. For the down projection it also computes SwiGLU during quantization. The standalone activation and quantization step fell from 0.68 to 0.46 ms per 128 rows in the prototype.
+The server keeps one set of INT4 weights. In this earlier experiment the target quantizer wrote 8×32 blocks for full 32-row tiles. For the down projection it also computed SwiGLU during quantization. The standalone activation and quantization step fell from 0.68 to 0.46 ms per 128 rows in the prototype.
 
 I alternated the original and updated decoders on the same fresh prompt with warm weights and separate KV caches. These are cumulative times for a single run.
 

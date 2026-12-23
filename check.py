@@ -64,7 +64,9 @@ for bad in (body[:-1], body.replace("lookup", "unknown"), body.replace('["a&b", 
 print("tool calls PASS")
 
 rng = np.random.default_rng(42)
-for m, k in [(1, 256), (8, 6656), (8, 19968), (13, 19968), (17, 4096), (29, 6656), (120, 6656), (128, 19968)]:
+# Cover repeated 8-row tiles, unsplit 24-row tiles and padded 8/16/24-row tails.
+for m, k in [(1, 256), (8, 6656), (8, 19968), (13, 19968), (17, 4096), (29, 6656),
+             (33, 6656), (72, 4096), (77, 6656), (85, 19968), (101, 19968), (120, 6656), (128, 19968)]:
     q = rng.integers(16, size=(128, k), dtype=np.uint8)
     s = rng.uniform(0.0001, 0.01, (128, k // 256)).astype(np.float16)
     o = rng.uniform(-12, -4, s.shape).astype(np.float16)
@@ -80,6 +82,10 @@ for m, k in [(1, 256), (8, 6656), (8, 19968), (13, 19968), (17, 4096), (29, 6656
         a = x.astype(np.float16) if draft else np.rint(x/scale).clip(-127, 127) * scale
         got = np.asarray(linear(mx.array(x), packed, draft=draft))
         np.testing.assert_allclose(got, a @ w.T, atol=3e-4, rtol=3e-5)
+        if not draft and m > 32:
+            # Tile choices and padding must preserve the per-token arithmetic.
+            blocks = [linear(mx.array(x[i:i+8]), packed) for i in range(0, m, 8)]
+            np.testing.assert_array_equal(got, np.asarray(mx.concatenate(blocks)))
     if k == 19968:
         gate, up = mx.array(x), mx.array(x[:, ::-1].copy())
         ref = linear(mx.sigmoid(gate) * gate * up, packed)

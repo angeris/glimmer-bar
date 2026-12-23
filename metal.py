@@ -72,9 +72,13 @@ _quantize = mx.fast.metal_kernel("quantize8", ["x"], ["q", "scale", "sums"], sou
         #pragma unroll
         for (uint j = 0; j < 8; j++) {
             float v = clamp(rint(a[b][j]/s), -127.f, 127.f);
-            // Write contiguous 8x32 tiles directly for large prompt batches.
-            uint i = TILED ? ((row/8*G+b*T+sg)*8+j)*8+row%8 : g*8+j;
-            q[i*32+lane] = half(v);
+            // Each 8x8 fragment is contiguous for the projection shader.
+            if (TILED) {
+                uint tile = (row/8*G+b*T+sg)*8+j;
+                q[((tile*4+lane/8)*8+row%8)*8+lane%8] = half(v);
+            } else {
+                q[(g*8+j)*32+lane] = half(v);
+            }
             sum += v;
         }
         sum = simd_sum(sum);
@@ -91,7 +95,12 @@ def linear(x, weights, *, draft=False, swiglu=False):
         x = mx.pad(x, [(0, -m % 8), (0, 0)])
     rows = x.shape[0]
     tiles = next(t for t in (4, 3, 2, 1) if rows % (8*t) == 0)
-    tiled = tiles == 4 and not draft
+    # Two or more full 32-row tiles amortize a separate dispatch for the
+    # tail when it would otherwise force the whole batch down to 8 or 16.
+    if not draft and rows > 64 and tiles <= 2:
+        parts = mx.split(x, [rows // 32 * 32], axis=0)
+        return mx.concatenate([linear(t, weights, swiglu=swiglu) for t in parts])[:m]
+    tiled = tiles in (1, 4) and not draft
     if draft:
         x, scale = x.astype(mx.float16), mx.ones((rows, 1))
         sums = x.astype(mx.float32).reshape(rows, -1, 256).sum(axis=-1)

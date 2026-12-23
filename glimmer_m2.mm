@@ -161,7 +161,7 @@ static const char *metalWrapper=R"MSL(
 #include <metal_simdgroup_matrix>
 using namespace metal;
 #define ROWS 1
-#define TILED 0
+#define TILED 1
 // STRIPS = number of 8-column matrices per SIMD group.
 // LIFT = 1 constructs q+64 directly as binary16; 0 converts q normally.
 // No communication across SIMD groups and no threadgroup scratch space.
@@ -213,7 +213,12 @@ static void bench(id<MTLDevice> dev,id<MTLCommandQueue> queue,
                                          options:MTLResourceStorageModeShared];
             require(b!=nil,"buffer allocation failed"); return b;
         };
-        auto X=upload(p.x), W=upload(p.w), M=upload(p.meta);
+        // Match the target quantizer's 8x8 activation layout, keeping the
+        // independent CPU reference in ordinary row-major order.
+        std::vector<H> tiled(p.x.size());
+        for(int m=0;m<8;m++) for(int i=0;i<k;i++)
+            tiled[(i/8*8+m)*8+i%8]=p.x[m*k+i];
+        auto X=upload(tiled), W=upload(p.w), M=upload(p.meta);
         auto S=upload(p.sums), A=upload(p.xs);
         id<MTLBuffer> Y=[dev newBufferWithLength:8u*n*sizeof(float)
                                         options:MTLResourceStorageModeShared];

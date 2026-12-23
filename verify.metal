@@ -9,7 +9,7 @@
         #pragma unroll
         for(uint j=0;j<ROWS;j++)
             for(uint t=0;t<STRIPS;t++) acc[j][t]=simdgroup_float8x8(0.0f);
-        #pragma unroll (TILED ? 1 : 2)
+        #pragma unroll 2
         for(uint b=0;b<8;b++){
             uint word=(((tile/4*G+g)*8+b)*32+lane)*4+tile%4;
             uint words[STRIPS];
@@ -19,14 +19,18 @@
             #pragma unroll
             for(uint i=0;i<4;i++){
                 simdgroup_half8x8 a[ROWS];
-                uint off=(g*8+b)*(TILED ? 256 : 32)+i*8;
+                uint off=((g*8+b)*32+i*8)*(TILED ? 8 : 1);
+                uint stride=TILED ? 8 : K;
                 if(ROWS==1){
-                    a[0].thread_elements()[0]=x[r*K+off+c];
-                    a[0].thread_elements()[1]=x[r*K+off+c+1];
+                    // A target fragment occupies one contiguous 128-byte block.
+                    // The drafter supplies row-major FP16 activations.
+                    half2 z=*reinterpret_cast<device const half2*>(x+off+r*stride+c);
+                    a[0].thread_elements()[0]=z.x;
+                    a[0].thread_elements()[1]=z.y;
                 } else {
                     #pragma unroll
                     for(uint j=0;j<ROWS;j++)
-                        simdgroup_load(a[j],x+8*j*K+off,TILED ? 32 : K);
+                        simdgroup_load(a[j],x+8*j*K+off,stride);
                 }
                 #pragma unroll
                 for(uint t=0;t<STRIPS;t++){
