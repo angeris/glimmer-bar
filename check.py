@@ -3,12 +3,15 @@ import json
 from collections import deque
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from unittest.mock import patch
 
 import mlx.core as mx
 import numpy as np
+import glp
 from chat import Function, tool_call
 from glimmer import (ASSISTANT_TO, CONTEXT, COPY_PATHS, MESSAGE, SELF, USER,
-                     WIDTH, WINDOW, accept, masked_attention, system_cache, top16)
+                     WIDTH, WINDOW, accept, generate, masked_attention, project,
+                     system_cache, top16)
 from metal import linear, pack
 
 # A header can span blocks. Keep a private thought, then redirect a tool
@@ -46,7 +49,27 @@ with TemporaryDirectory() as folder:
     _, restored, hidden, draft = system_cache(file, ids)
     assert not draft and mx.array_equal(hidden[0], states[0]).item()
     assert all(k.item() == i and v.item() == -i for i, (k, v) in restored.items())
+    assert system_cache(file, ids, profile=glp.PROFILE) is None
+    system_cache(file, ids, (ids, kv, states, {}), profile=glp.PROFILE)
+    assert system_cache(file, ids) is None and system_cache(file, ids, profile=glp.PROFILE)
 print("system cache PASS")
+
+# Both signs of the projection shrink by 90%. All orthogonal components stay put.
+for rows in (1, WIDTH, 128):
+    x = np.arange(rows * 3, dtype=np.float32).reshape(rows, 3) - rows
+    direction = np.array([0.6, -0.8, 0], dtype=np.float32)
+    got = project(mx.array(x), mx.array(direction))
+    expected = x - 0.9 * np.outer(x @ direction, direction)
+    np.testing.assert_allclose(np.asarray(got), expected, atol=3e-5)
+
+with patch("glimmer.target", return_value=(mx.array([[0, 1]]), mx.zeros((1, 1)))) as target:
+    prefix = {}
+    for steering, reused in [(None, 0), ({}, 0), ({}, 1), (None, 0), (None, 1)]:
+        assert next(generate({}, {}, [1, 2], prefix=prefix, steering=steering)) == [1]
+        assert prefix["reused"] == reused and target.call_args.kwargs["steering"] is steering
+        prefix["system"] = ([1], {}, [], {})
+        prefix["entries"].appendleft([([1], {}, [], {})])
+print("GLP projection and cache isolation PASS")
 
 schema = {"properties": {"terms": {"type": "array"}, "label": {"type": "string"}}, "required": ["terms"]}
 tools = {"lookup": Function(name="lookup", parameters=schema)}

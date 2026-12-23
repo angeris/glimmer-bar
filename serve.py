@@ -20,6 +20,7 @@ from jinja2.sandbox import ImmutableSandboxedEnvironment
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 from tokenizers import Tokenizer
 
+import glp
 from chat import Chat, Effort, Reply, checked_json, patch_sources, prompt
 from glimmer import CONTEXT, REPO, TARGET_REV, generate, load, model_path
 
@@ -83,7 +84,7 @@ def check_idle(since):
     idle_timer = None
     mx.synchronize()
     weights.cache_clear()
-    for key in ("entries", "system", "reused"):
+    for key in ("entries", "system", "reused", "profile"):
         prefix.pop(key, None)
     gc.collect()
     mx.clear_cache()
@@ -142,6 +143,11 @@ async def complete(chat: Chat, request: Request):
     if len(ids) >= total:
         raise HTTPException(400, f"Prompt uses {len(ids)} tokens, leaving no room for a reply in {total} tokens")
     limit = min(chat.max_tokens or output, output, total - len(ids))
+    # Snapshot the switch once. A menu click cannot change a running reply.
+    try:
+        steering = glp.directions(LIMITS.parent)
+    except (OSError, ValueError) as exc:
+        raise HTTPException(503, "GLP file missing or invalid. Turn off GLP Steering or import the pinned vector.") from exc
     shared = 0
     if tools:
         header = rendered.partition("<|eot|>")[0].rpartition("\n\nCurrent date:")[0]
@@ -160,7 +166,7 @@ async def complete(chat: Chat, request: Request):
             logging.info("Reply budget of %d tokens, effort %s", limit, chat.reasoning_effort)
             for block in generate(target, draft, ids, chat.temperature, prefix=prefix,
                                   tools=bool(tools), thinking=chat.reasoning_effort != "off",
-                                  limit=limit, shared=shared,
+                                  limit=limit, shared=shared, steering=steering,
                                   patch_sources=lambda: patch_sources(chat, tokenizer)):
                 if not block:
                     await asyncio.sleep(0.001)

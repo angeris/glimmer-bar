@@ -12,6 +12,7 @@ import mlx.core as mx
 from huggingface_hub import hf_hub_download
 from mlx.utils import tree_unflatten
 
+import glp
 from metal import linear, pack
 
 REPO = "meta-models/Muse-Glimmer-1.5-30B-INT4"
@@ -149,7 +150,15 @@ def mlp(x, ff, down, draft=False):
     return linear(mx.sigmoid(gate) * gate * up, down, draft=True)
 
 
-def target(w, ids, cache, pos, paths=None):
+@mx.compile
+def project(x, direction):
+    # GLPv3 normal projection, independently for every prompt or tree row.
+    h = x.astype(mx.float32)
+    coeff = mx.sum(h * direction, axis=-1, keepdims=True)
+    return (h - glp.STRENGTH * coeff * direction).astype(x.dtype)
+
+
+def target(w, ids, cache, pos, paths=None, steering=None):
     full_mask = local_mask = "causal"
     if paths and len(paths[-1]) != len(paths):
         # Rows see their own ancestors and the committed history at their depth.
@@ -176,6 +185,8 @@ def target(w, ids, cache, pos, paths=None):
         x = x + norm(y, layer["post_attention_layernorm"], 1e-8)
         y = mlp(norm(x, layer["pre_feedforward_layernorm"]), layer["ff"], layer["down"])
         x = x + norm(y, layer["post_feedforward_layernorm"], 1e-8)
+        if steering is not None and i in steering:
+            x = project(x, steering[i])
         if i in (1, 13, 25, 37, 49):
             features.append(x)
     logits = linear(norm(x, w["norm"]), w["head"])
@@ -266,11 +277,11 @@ def accept(ids, paths, picks, recent, tools=False):
     return path, block
 
 
-def system_cache(file, tokens, snapshot=None):
+def system_cache(file, tokens, snapshot=None, *, profile=""):
     """One private, replaceable checkpoint. Only the system prefix goes to disk."""
     if file is None or len(tokens) < 1024:
         return
-    key = sha256(f"{TARGET_REV}:{DRAFT_REV}:{tokens}".encode()).hexdigest()
+    key = sha256(f"{TARGET_REV}:{DRAFT_REV}:{profile}{tokens}".encode()).hexdigest()
     try:
         if snapshot is None:
             if not file.is_file():
@@ -305,15 +316,21 @@ def cached_prefix(prompt, saved, system):
 
 
 def generate(w, d, prompt, temperature=0, prefix=None, tools=False, thinking=True, limit=CONTEXT,
-             shared=0, patch_sources=None):
+             shared=0, patch_sources=None, steering=None):
     cache, draft_cache = {}, {}
     pos, features = 0, []
     system = min(shared, 8192) // CHUNK * CHUNK
     if prefix is not None:
+        # A change of residuals invalidates both KV and DFlash features.
+        profile = glp.PROFILE if steering is not None else ""
+        if prefix.get("profile", "") != profile:
+            prefix.pop("entries", None)
+            prefix.pop("system", None)
+            prefix["profile"] = profile
         # A background title request can arrive between turns of the same chat.
         saved = prefix.setdefault("entries", deque(maxlen=2))
         if system and (not prefix.get("system") or prefix["system"][0] != prompt[:system]):
-            prefix["system"] = system_cache(prefix.get("file"), prompt[:system])
+            prefix["system"] = system_cache(prefix.get("file"), prompt[:system], profile=profile)
         pos, cache, features, draft_cache = cached_prefix(prompt, saved, prefix.get("system"))
         # Drop stale snapshots before extending a large cache.
         if len(prompt) + limit > CONTEXT // 2:
@@ -327,7 +344,7 @@ def generate(w, d, prompt, temperature=0, prefix=None, tools=False, thinking=Tru
         if prefix is not None and last and start:
             current[0] = prompt[:start], cache.copy(), features, draft_cache.copy()
         ids = mx.array(prompt[start:start+CHUNK])
-        logits, hidden = target(w, ids, cache, pos)
+        logits, hidden = target(w, ids, cache, pos, steering=steering)
         trim(cache, 0)
         pos += len(ids)
         hidden = hidden.astype(mx.float16)  # The draft projection takes FP16 inputs.
@@ -335,7 +352,7 @@ def generate(w, d, prompt, temperature=0, prefix=None, tools=False, thinking=Tru
         mx.eval(hidden, cache, logits if last else None)
         if prefix is not None and pos == system and not draft_cache:
             prefix["system"] = prompt[:pos], cache.copy(), features, {}
-            system_cache(prefix.get("file"), prompt[:pos], prefix["system"])
+            system_cache(prefix.get("file"), prompt[:pos], prefix["system"], profile=profile)
         if prefix is not None and not last:
             if "--app" in sys.argv or (pos - reused) % 512 == 0:
                 logging.info("Prompt %d/%d tokens at %.1f tok/s", pos, len(prompt),
@@ -380,7 +397,7 @@ def generate(w, d, prompt, temperature=0, prefix=None, tools=False, thinking=Tru
             size = max(WIDTH, available//tile*tile)
             ids += source[offset:offset+size-len(ids)]
             paths = COPY_PATHS[:size]
-        logits, hidden = target(w, mx.array(ids), cache, pos, paths=paths)
+        logits, hidden = target(w, mx.array(ids), cache, pos, paths=paths, steering=steering)
         if tools and not thinking and ASSISTANT_TO[-1] in ids:
             # Mask only the self recipient, never the same token in code or prose.
             for i, path in enumerate(paths):

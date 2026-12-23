@@ -37,6 +37,18 @@ Choose **Token Limits…** to change the maximum output (default 16,384 tokens) 
 
 The app listens only on `127.0.0.1:8000`. The current session log lives in `~/Library/Logs/Glimmer/server.log`, and the app's system checkpoint lives in `~/Library/Caches/Glimmer/system.safetensors`.
 
+### GLP Steering
+
+Build from source for this experimental menu item. The published v0.2 packages predate it. **GLP Steering** starts off. The vector is designed to reduce refusals and may change other answers too.
+
+1. Click **GLP Steering → Open Hugging Face**. Sign in and review the [Responsible Use Agreement](https://huggingface.co/msuiche/Muse-Glimmer-1.5-30B-NVFP4-msuiche-steered-GLP). Accept it there if you agree.
+2. Click **GLP Steering** again. Choose **Download & Enable** if your local Hugging Face account has access. If you signed in through a browser, you can download `muse-glimmer-15-ref-last-L4-51-a09-v3.gguf` from **Files and versions** and use **Choose GGUF…** instead.
+3. Click the same menu item to turn it off or back on. A checkmark means it’s on. Each new request from any client uses the current setting, including requests to the terminal server. An active reply finishes in its original mode.
+
+The app checks the 1.3 MB file against a pinned SHA-256 digest and stores a private copy in `~/Library/Application Support/Glimmer/`. The vector is separate from the model and is never bundled. After setup the switch works offline. The weights stay loaded when you switch. Memory and disk checkpoints from one mode cannot be reused in the other.
+
+The [Weightless experiment](https://weightle.ss/blog/what-glp-costs-on-one-rtx-5090/) used NVFP4 on an RTX 5090. This port applies the [GLPv3 projection](https://weightle.ss/spec/) to the INT4 target on Apple silicon. At each layer from 4 through 51, it subtracts 90% of the residual’s component along that layer’s unit vector after the feed-forward block. The draft model receives the resulting target features. Its own layers are unchanged. Results can differ across quantizations and hardware.
+
 ## Terminal
 
 Quit the app before running `uv run serve.py` on the same port. Set `PORT` to change the command-line server's port.

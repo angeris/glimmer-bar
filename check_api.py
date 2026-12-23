@@ -3,15 +3,18 @@ import asyncio
 import json
 import time
 from datetime import date
+from hashlib import sha256
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest.mock import patch
 
 import httpx2
 import mlx.core as mx
+import numpy as np
 from huggingface_hub import hf_hub_download
 from tokenizers import Tokenizer
 
+import glp
 import serve
 from glimmer import REPO, TARGET_REV
 
@@ -32,6 +35,7 @@ async def check(folder):
     serve.prefix = {"file": folder / "system.safetensors"}
     serve.load = lambda **kw: mx.array([1, 2])
     prompts = []
+    profiles = []
 
     chat = serve.Chat(messages=[{"role": "tool", "content": "one\ntwo"}])
     assert list(serve.patch_sources(chat, serve.tokenizer)) == [
@@ -43,6 +47,7 @@ async def check(folder):
     def generate(w, d, ids, temperature, *, prefix, shared, **kw):
         assert callable(kw["patch_sources"])
         prompts.append((ids, shared))
+        profiles.append(kw["steering"])
         prefix["reused"] = 0
         yield encode(answer + "<|eot|>")
 
@@ -60,8 +65,28 @@ async def check(folder):
 
         answer = "42"
         assert (await ask()).json()["choices"][0]["message"]["content"] == "42"
+        assert profiles[-1] is None
+        # A synthetic payload exercises installation without gated files or a network.
+        source = folder / "fixture.gguf"
+        flag = folder / "glp.enabled"
+        flag.touch()
+        assert (await ask(stream=True)).status_code == 503
+        data = bytes(4288) + np.eye(48, 6656, dtype="<f4").tobytes()
+        source.write_bytes(data)
+        with patch.object(glp, "DIGEST", sha256(data).hexdigest()):
+            glp.install(folder, source)
+            assert (await ask()).status_code == 200
+            vectors = profiles[-1]
+            assert list(vectors) == list(range(4, 52))
+            assert vectors[4][0].item() == 1 and vectors[51][47].item() == 1
+            path = folder / glp.FILENAME
+            assert path.stat().st_mode & 0o077 == 0
+            path.write_bytes(data[:-1] + b"x")
+            assert (await ask()).status_code == 503
+        flag.unlink()
+        print("GLP install, toggle and invalid vector PASS")
         await ask(response_format={"type": "text"})
-        assert prompts[-2] == prompts[-1]
+        assert profiles[-1] is None and prompts[0] == prompts[-1]
         schema = {"type": "object", "properties": {"answer": {"type": "integer"}},
                   "required": ["answer"], "additionalProperties": False}
         fmt = {"type": "json_schema", "json_schema": {"name": "result", "schema": schema, "strict": True}}
@@ -119,7 +144,7 @@ async def check(folder):
             assert timer.cancelled() and serve.idle_timer is None
             serve.IDLE.write_text("1")
             assert serve.weights.cache_info().currsize == 1
-        serve.prefix.update(entries=[1], system=2)
+        serve.prefix.update(entries=[1], system=2, profile=glp.PROFILE)
         serve.idle_timer.cancel()
         serve.prefix["file"].write_bytes(b"checkpoint")
         serve.check_idle(time.monotonic() - 61)

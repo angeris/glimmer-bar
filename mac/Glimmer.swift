@@ -99,6 +99,7 @@ final class GlimmerBar: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private let promptRate = NSMenuItem(), generationRate = NSMenuItem()
     private let cacheRow = NSMenuItem(), energyRow = NSMenuItem()
     private var energy: GPUEnergy?
+    private let steering = Steering(folder: TokenLimits.file.deletingLastPathComponent())
     private var measureEnergy: Bool { UserDefaults.standard.bool(forKey: "measureEnergy") }
     private var status = "Stopped" {
         didSet { summary.title = "\(appName) \(version) · \(status)" }
@@ -143,6 +144,7 @@ final class GlimmerBar: NSObject, NSApplicationDelegate, NSMenuDelegate {
         add(action, #selector(toggle))
         menu.addItem(.separator())
         add("Token Limits…", #selector(editLimits))
+        menu.addItem(steering.item)
         let idle = NSMenu()
         for minutes in IdleTimeout.choices {
             let option = idle.addItem(withTitle: IdleTimeout.label(minutes), action: #selector(changeIdle), keyEquivalent: "")
@@ -174,6 +176,7 @@ final class GlimmerBar: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     func menuNeedsUpdate(_ menu: NSMenu) {
+        steering.refresh()
         let limits = TokenLimits.load()
         menu.item(withTitle: "Token Limits…")?.subtitle = "\(limits.output.formatted()) output · \(limits.total.formatted()) total"
         let idle = menu.item(withTitle: "Unload When Idle")
