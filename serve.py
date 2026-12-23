@@ -93,7 +93,6 @@ async def complete(chat: Chat, request: Request):
     async def deltas():
         nonlocal count, cached
         async with gpu, resident_weights() as (target, draft):
-            start = time.perf_counter()
             logging.info("Reply budget of %d tokens, effort %s", chat.max_tokens, chat.reasoning_effort)
             for block in generate(target, draft, ids, chat.temperature, prefix=prefix,
                                   tools=bool(tools), thinking=chat.reasoning_effort != "off",
@@ -106,8 +105,7 @@ async def complete(chat: Chat, request: Request):
                     continue
                 if count == 0:
                     cached = prefix["reused"]
-                    first = time.perf_counter()
-                    logging.info("Generating (prompt took %.2fs)", first - start)
+                    first = last = time.perf_counter()
                 for token in block:
                     delta = reply.step(token)
                     if token not in (200001, 200008):
@@ -116,13 +114,17 @@ async def complete(chat: Chat, request: Request):
                         yield delta
                     if reply.finish or count == chat.max_tokens:
                         break
-                if reply.finish or count == chat.max_tokens or await request.is_disconnected():
+                done = reply.finish or count == chat.max_tokens or await request.is_disconnected()
+                now = time.perf_counter()
+                if done or ("--app" in sys.argv and now - last >= 1):
+                    rate = f" at {(count-1)/(now-first):.1f} tok/s" if count > 1 else ""
+                    detail = f" ({reply.reasoning} reasoning)" if chat.reasoning_effort != "off" else ""
+                    logging.info("%s %d %s%s%s", "Generated" if done else "Generating", count,
+                                 "token" if count == 1 else "tokens", detail, rate)
+                    last = now
+                if done:
                     break
                 await asyncio.sleep(0)
-            elapsed = time.perf_counter() - first
-            rate = f" at {(count-1)/elapsed:.1f} tok/s" if count > 1 else ""
-            detail = f" ({reply.reasoning} reasoning)" if chat.reasoning_effort != "off" else ""
-            logging.info("Generated %d %s%s%s", count, "token" if count == 1 else "tokens", detail, rate)
 
     def usage():
         return dict(prompt_tokens=len(ids), prompt_tokens_details={"cached_tokens": cached},

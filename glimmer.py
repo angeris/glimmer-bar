@@ -1,6 +1,7 @@
 """Muse Glimmer 1.5 text decoder. One sequence, eight positions per round."""
 import logging
 import sys
+import time
 from collections import deque
 from hashlib import sha256
 from heapq import heappop, heappush
@@ -317,7 +318,8 @@ def generate(w, d, prompt, temperature=0, prefix=None, tools=False, thinking=Tru
             saved.clear()
         prefix["reused"] = pos
         current = [None, None]
-    logging.info("Reading prompt (%d tokens, %d reused)", len(prompt), pos)
+    reused, started = pos, time.perf_counter()
+    logging.info("Reading prompt (%d tokens, %d reused)", len(prompt), reused)
     for start in range(pos, len(prompt), CHUNK):
         last = start + CHUNK >= len(prompt)
         if prefix is not None and last and start:
@@ -332,9 +334,10 @@ def generate(w, d, prompt, temperature=0, prefix=None, tools=False, thinking=Tru
         if prefix is not None and pos == system and not draft_cache:
             prefix["system"] = prompt[:pos], cache.copy(), features, {}
             system_cache(prefix.get("file"), prompt[:pos], prefix["system"])
-        if pos % 512 == 0 and pos < len(prompt):
-            logging.info("  %d/%d tokens", pos, len(prompt))
         if prefix is not None and not last:
+            if "--app" in sys.argv or (pos - reused) % 512 == 0:
+                logging.info("Prompt %d/%d tokens at %.1f tok/s", pos, len(prompt),
+                             (pos - reused) / (time.perf_counter() - started))
             yield []  # Let the server observe a disconnect between chunks.
     if prefix is not None:
         saved.appendleft(current)
@@ -342,6 +345,8 @@ def generate(w, d, prompt, temperature=0, prefix=None, tools=False, thinking=Tru
     features = mx.concatenate(features)[1-WINDOW:]
     recent = deque(prompt[-2:], maxlen=3)
     anchor = sample(logits, temperature).item()
+    elapsed = time.perf_counter() - started
+    logging.info("Prompt processed in %.2fs at %.1f tok/s", elapsed, (pos - reused) / elapsed)
     yield [anchor]
     # Start with one 32-row tile. Only widen after a fully verified match.
     stops = range(WIDTH, len(prompt)-WIDTH+2)

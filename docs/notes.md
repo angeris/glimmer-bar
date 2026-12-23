@@ -23,7 +23,9 @@ The app uses the shared Hugging Face cache by default. Click **Choose Folder…*
 
 Glimmer can use a Hugging Face cache, its Glimmer model snapshot, or a folder containing the first three INT4 shards, the assistant's `model.safetensors`, `tokenizer.json` and `chat_template.jinja` together. It leaves the original files in place and asks before downloading any missing files to the selected location. The full set takes about 16.1 GB. Choose **Cancel** to stay stopped or **Start Server** to try again. Once the files are present, serving works offline.
 
-The menu shows server status and progress. **Copy Base URL** and **Copy Model ID** show their values and copy them with one click. You can also change the appearance or view the log. **Stop Server** releases model memory. **Quit glimmer-bar** stops the server and exits the app.
+The menu shows two live averages in tokens per second. **Prompt** counts only newly processed tokens. **Generation** measures output after the first token, including reasoning. The rates stay visible until the next request or server stop. Click either rate to copy it.
+
+**Copy Base URL** and **Copy Model ID** show their values and copy them with one click. You can also change the appearance or view the log. **Stop Server** releases model memory. **Quit glimmer-bar** stops the server and exits the app.
 
 **Launch at Login** is optional and off by default. Enable it in the sparkles menu to start the server when you sign in. If macOS requires approval, the menu points you to System Settings. You can switch it off from the same menu.
 

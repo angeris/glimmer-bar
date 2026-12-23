@@ -12,6 +12,7 @@ final class GlimmerBar: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private var modelFolder: URL? { UserDefaults.standard.url(forKey: "modelFolder") }
     private let log = URL.homeDirectory.appending(path: "Library/Logs/Glimmer/server.log")
     private let summary = NSMenuItem()
+    private let promptRate = NSMenuItem(), generationRate = NSMenuItem()
     private var status = "Stopped" {
         didSet { summary.title = "\(appName) \(version) · \(status)" }
     }
@@ -40,6 +41,10 @@ final class GlimmerBar: NSObject, NSApplicationDelegate, NSMenuDelegate {
             entry.subtitle = subtitle
         }
         menu.addItem(summary)
+        menu.addItem(promptRate)
+        menu.addItem(generationRate)
+        resetRates()
+        menu.addItem(.separator())
         add("Copy Base URL", #selector(copySetting), subtitle: "http://127.0.0.1:8000/v1")
         add("Copy Model ID", #selector(copySetting), subtitle: "glimmer-1.5")
         menu.addItem(.separator())
@@ -82,10 +87,21 @@ final class GlimmerBar: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
     }
 
+    private func setRate(_ row: NSMenuItem, _ rate: String? = nil) {
+        let label = row === promptRate ? "Prompt" : "Generation"
+        row.title = "\(label) · \(rate ?? "—")"
+        row.target = self
+        row.action = rate == nil ? nil : #selector(copySetting)
+    }
+
+    private func resetRates() {
+        setRate(promptRate)
+        setRate(generationRate)
+    }
+
     @objc private func copySetting(_ sender: NSMenuItem) {
-        guard let value = sender.subtitle else { return }
         NSPasteboard.general.clearContents()
-        NSPasteboard.general.setString(value, forType: .string)
+        NSPasteboard.general.setString(sender.subtitle ?? sender.title, forType: .string)
     }
 
     private var canChangeFolder: Bool {
@@ -162,6 +178,7 @@ final class GlimmerBar: NSObject, NSApplicationDelegate, NSMenuDelegate {
         try? (child.standardInput as? Pipe)?.fileHandleForWriting.close()
         status = "Stopped"
         detail = ""
+        resetRates()
     }
 
     private func start() {
@@ -255,16 +272,19 @@ final class GlimmerBar: NSObject, NSApplicationDelegate, NSMenuDelegate {
             status = "Loading model"
             detail = ""
         } else if line.hasPrefix("Reading prompt") {
+            resetRates()
             status = "Reading prompt"
             detail = String(line.dropFirst("Reading prompt (".count).dropLast())
-        } else if line.hasPrefix("  "), line.hasSuffix(" tokens") {
-            detail = line.trimmingCharacters(in: .whitespaces)
-        } else if line.hasPrefix("Generating") {
-            status = "Generating"
-            detail = "Prompt processed in " + String(line.dropFirst("Generating (prompt took ".count).dropLast())
-        } else if line.hasPrefix("Generated") || line == "Stopped during prefill" || line == "Request cancelled" {
+        } else if line.hasPrefix("Prompt ") || line.hasPrefix("Generating ") || line.hasPrefix("Generated ") {
+            let parts = line.components(separatedBy: " at ")
+            let prompt = line.hasPrefix("Prompt ")
+            if parts.count == 2 { setRate(prompt ? promptRate : generationRate, parts[1]) }
+            if line.hasPrefix("Prompt processed") { status = "Generating" }
+            if line.hasPrefix("Generated ") { status = "Ready" }
+            detail = prompt ? parts[0] : String(parts[0].drop(while: { $0 != " " }).dropFirst())
+        } else if line == "Stopped during prefill" || line == "Request cancelled" {
             status = "Ready"
-            detail = line.replacingOccurrences(of: "Generated ", with: "")
+            detail = line
         } else if line.contains("Exception in ASGI") {
             status = "Request failed"
             detail = "Open the log for details."
