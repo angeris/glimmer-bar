@@ -22,3 +22,5 @@ Point your coding agent at this repo and ask it to “Install glimmer-bar on my 
   <img src="docs/setup.png" width="46%" alt="Just a little snack. The first launch dialog asks before downloading 16.1 GB.">
   <img src="docs/menu.png" width="46%" alt="That’s the whole app. The menu shows the local API address, model ID and server controls.">
 </div>
+
+The glimmer-bar code is available under the [MIT License](LICENSE).

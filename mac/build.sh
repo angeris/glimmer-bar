@@ -19,6 +19,7 @@ engine=$res/engine
 icons=.run/mac/Glimmer.iconset
 mkdir -p "$icons" "$app/Contents/MacOS" "$engine/bin" "$engine/$lib"
 cp mac/Info.plist "$app/Contents/"
+cp LICENSE "$res/"
 swiftc -O -parse-as-library mac/Glimmer.swift mac/Energy.swift mac/Steering.swift -o "$app/Contents/MacOS/$name"
 swiftc -parse-as-library mac/Artwork.swift -o .run/mac/icon
 .run/mac/icon "$icons"
