@@ -44,6 +44,20 @@ async def check(folder):
         encode("+one\n+two"),
     ]
 
+    chat = serve.Chat(messages=[
+        {"role": "system", "content": "system line 1\nsystem line 2"},
+        {"role": "tool", "content": [
+            {"type": "text", "text": "a"},
+            {"type": "text", "text": "\nb"},
+        ]},
+    ])
+    sources = list(serve.patch_sources(chat, serve.tokenizer))
+    assert sources == [
+        encode(" a\n b"),
+        encode("-a\n-b"),
+        encode("+a\n+b"),
+    ]
+
     def generate(w, d, ids, temperature, *, prefix, shared, **kw):
         assert callable(kw["patch_sources"])
         prompts.append((ids, shared))
