@@ -98,7 +98,7 @@ wheels = [
 
 [[package]]
 name = "glimmer-bar"
-version = "0.2"
+version = "0.2.1"
 source = { virtual = "." }
 dependencies = [
     { name = "fastapi" },

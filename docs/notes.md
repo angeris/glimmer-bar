@@ -1,4 +1,4 @@
-# glimmer-bar 0.2 build notes and benchmarks
+# glimmer-bar 0.2.1 build notes and benchmarks
 
 Run Muse Glimmer 1.5 on Apple silicon from the macOS menu bar. The app serves an OpenAI-compatible chat API on `http://127.0.0.1:8000/v1` with streaming, tool calls and multi-turn prompt caching. The model ID is `glimmer-1.5`.
 
@@ -13,7 +13,7 @@ mac/build.sh
 open build/glimmer-bar.app
 ```
 
-The build produces `build/glimmer-bar.app` and `build/glimmer-bar-0.2.zip`. The app is signed locally and bundles Python, MLX and the server. Run `mac/build.sh --dmg` to also create a drag-to-Applications installer with dmgbuild. Model weights, logs and caches stay outside the app. For regular use, move the app to `~/Applications` before enabling **Launch at Login**.
+The build produces `build/glimmer-bar.app` and `build/glimmer-bar-0.2.1.zip`. The app is signed locally and bundles Python, MLX and the server. Run `mac/build.sh --dmg` to also create a drag-to-Applications installer with dmgbuild. Model weights, logs and caches stay outside the app. For regular use, move the app to `~/Applications` before enabling **Launch at Login**.
 
 ## Mac app
 
@@ -39,7 +39,7 @@ The app listens only on `127.0.0.1:8000`. The current session log lives in `~/Li
 
 ### GLP Steering
 
-Build from source for this experimental menu item. The published v0.2 packages predate it. **GLP Steering** starts off. The vector is designed to reduce refusals and may change other answers too.
+**GLP Steering** is available in [v0.2.1](https://github.com/angeris/glimmer-bar/releases/tag/v0.2.1) and starts off. This experimental vector is designed to reduce refusals and may change other answers too.
 
 1. Click **GLP Steering → Open Hugging Face**. Sign in and review the [Responsible Use Agreement](https://huggingface.co/msuiche/Muse-Glimmer-1.5-30B-NVFP4-msuiche-steered-GLP). Accept it there if you agree.
 2. Click **GLP Steering** again. Choose **Download & Enable** if your local Hugging Face account has access. If you signed in through a browser, you can download `muse-glimmer-15-ref-last-L4-51-a09-v3.gguf` from **Files and versions** and use **Choose GGUF…** instead.
