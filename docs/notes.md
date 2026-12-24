@@ -49,6 +49,8 @@ The app checks the 1.3 MB file against a pinned SHA-256 digest and stores a priv
 
 The [Weightless experiment](https://weightle.ss/blog/what-glp-costs-on-one-rtx-5090/) used NVFP4 on an RTX 5090. This port applies the [GLPv3 projection](https://weightle.ss/spec/) to the INT4 target on Apple silicon. At each layer from 4 through 51, it subtracts 90% of the residual’s component along that layer’s unit vector after the feed-forward block. The draft model receives the resulting target features. Its own layers are unchanged. Results can differ across quantizations and hardware.
 
+See the [M2 comparison with GLP off and on](patch-bench.md#does-glp-change-the-result) for paired editing prompts and timings on fixed inputs.
+
 ## Terminal
 
 Quit the app before running `uv run serve.py` on the same port. Set `PORT` to change the command-line server's port.
@@ -133,6 +135,8 @@ xcrun clang++ -std=c++17 -O3 -fobjc-arc -framework Foundation -framework Metal g
 ```
 
 ### Automatic patch speculation
+
+Read [Glimmer, can you fix yourself?](patch-bench.md) for the original patches, reasoning excerpts, multi-turn reviews and Metal benchmarks.
 
 During greedy decoding, the first generated @@ triggers indexing of at most 16,384 characters of recent multiline user and tool messages. The system adds diff line prefixes for space, minus, and plus. If eight tokens match, it tries up to 16 positions and the target checks each guess. No client changes or disk reads for sources are needed.
 
